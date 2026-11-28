@@ -49,16 +49,20 @@ Renode and CI. Threat numbers refer to [threat-model.md](threat-model.md).
   and the Python tool are tested against each other.
 - Renode tests for every rejection path.
 
-## 2b. A/B updates and anti-rollback (T10)
+## 2b. A/B updates and anti-rollback — done (v0.6)
 
-- Update command over UART that writes the inactive slot (A or B).
-- Boot state in flash: try the new slot once; the application confirms
-  itself after it started correctly, otherwise the next reset falls back
-  to the previous slot.
-- Anti-rollback: refuse images whose version is lower than the highest
-  version confirmed so far.
-- Renode tests: update, failed update falls back, power loss during the
-  update write, downgrade refused.
+- Two slots running in place (images linked per slot); boot state log in
+  sectors 7–8 with trial, confirm, rollback and fallback.
+- Bootloader starts the watchdog before jumping, so a hung trial image is
+  rolled back automatically.
+- Anti-rollback minimum raised on confirmation and on the first boot of a
+  new version; enforced by the bootloader and when staging an update.
+- UART update protocol and `signer-lab firmware info | update`.
+- Renode tests: update A→B→A, rollback after a hang, downgrade refused by
+  host and by device, reset during transfer, torn state record, fallback.
+- Found on the way: a stale byte latched in the UART during the reboot was
+  prefixed to the next command; the application now discards it and drops
+  bytes with framing/noise errors.
 
 ## 3. Standard signature format and release gate (T11)
 

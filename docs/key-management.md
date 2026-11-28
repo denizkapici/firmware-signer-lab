@@ -14,6 +14,7 @@ public key once and accepts only signatures that verify with it.
 | Sector 3 | `0x0800C000` | 16 KB | Key store |
 | Sector 4 | `0x08010000` | 64 KB | Approval counter log B |
 | Sectors 5–6 | `0x08020000` | 2 × 128 KB | Application slots A and B ([secure-boot.md](secure-boot.md)) |
+| Sectors 7–8 | `0x08060000` | 2 × 128 KB | Boot state log |
 
 Neither the bootloader nor the application image overlaps sectors 2–4;
 their linker regions end before them, so an image that grows too large
@@ -116,8 +117,9 @@ prepared counter log build one with `tests/make_counter_log.py`.
 ## Real hardware
 
 - Flashing a new bootloader or slot image with `openocd ... program` or
-  `st-flash write` erases only the sectors the image covers; the counter
-  and the key in sectors 2–4 survive. A mass erase destroys both: the device must be
+  `st-flash write`, or updating over the UART (`signer-lab firmware
+  update`), erases only the sectors the image covers; the counter and the
+  key in sectors 2–4 survive. A mass erase destroys both: the device must be
   enrolled again (and its counter restarts at 1 under a new key).
 - Enable read-out protection after enrolment, otherwise anyone with SWD
   access can read the seed:
