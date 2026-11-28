@@ -213,11 +213,24 @@ class CliTests(unittest.TestCase):
 
         result = self.run_cli("firmware", "verify", slot, "--public-key-file", public)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("VALID firmware version=4", result.stdout)
+        self.assertIn("VALID firmware slot=A version=4", result.stdout)
 
         result = self.run_cli("firmware", "verify", slot, "--public-key-file", self.key_file)
         self.assertEqual(result.returncode, 1)
         self.assertIn("Invalid firmware signature", result.stderr)
+
+    def test_firmware_sign_checks_the_target_slot(self):
+        import struct
+
+        key = self.root / "firmware.key"
+        app = self.root / "app.bin"
+        # Linked for slot A: its entry point lies outside slot B.
+        app.write_bytes(struct.pack("<II", 0x20020000, 0x08020241) + bytes(64))
+        self.run_cli("firmware", "keygen", "--out", key)
+        result = self.run_cli("firmware", "sign", app, "--key", key, "--version", "1",
+                              "--slot", "b", "--out", self.root / "slot.bin")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("vector table", result.stderr)
 
     def test_firmware_sign_refuses_unbootable_image(self):
         key = self.root / "firmware.key"

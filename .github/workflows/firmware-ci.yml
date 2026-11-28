@@ -88,7 +88,8 @@ jobs:
           {
             echo '### Firmware size'
             echo '```'
-            arm-none-eabi-size firmware/build/bootloader.elf firmware/build/signer.elf
+            arm-none-eabi-size firmware/build/bootloader.elf \
+              firmware/build/signer.elf firmware/build/signer-b.elf
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -123,6 +124,7 @@ jobs:
             firmware/build/signer.bin
             firmware/build/signer.map
             firmware/build/signer-slot-a.bin
+            firmware/build/signer-slot-b.bin
             firmware/build/firmware-public-key.hex
             firmware/build/approval-receipt.json
             firmware/build/device-public-key.hex

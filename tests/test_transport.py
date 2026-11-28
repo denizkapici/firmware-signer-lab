@@ -89,11 +89,16 @@ class TransportTests(unittest.TestCase):
         ])
         self.assertEqual(result, APPROVED)
 
-    def test_failed_boot_is_reported(self):
-        for line in ("BOOT SLOT A BAD_SIGNATURE\r\n", "BOOT HALT\r\n"):
-            with self.subTest(line=line):
-                with self.assertRaisesRegex(ValueError, "Device did not boot"):
-                    self.exchange([line])
+    def test_halted_boot_is_reported(self):
+        with self.assertRaisesRegex(ValueError, "Device did not boot"):
+            self.exchange(["BOOT SLOT A BAD_SIGNATURE\r\n", "BOOT HALT\r\n"])
+
+    def test_rejected_slot_followed_by_fallback_is_not_an_error(self):
+        result = self.exchange([
+            "BOOT SLOT A BAD_SIGNATURE\r\n", "BOOT SLOT B OK version=1\r\n",
+            "BOOT FALLBACK B\r\n", "Signer firmware started\r\n", PENDING, APPROVED,
+        ])
+        self.assertEqual(result, APPROVED)
 
     def test_firmware_fault_is_reported(self):
         with self.assertRaisesRegex(ValueError, "Firmware: FAULT"):
