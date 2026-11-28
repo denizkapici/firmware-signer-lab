@@ -72,24 +72,41 @@ def upload(connection, image, target, *, log=print, timeout=30.0):
 
 
 def wait_for_confirmation(connection, target, version, timeout, *, log=print):
-    """After REBOOT: succeed only if the new slot starts and confirms."""
+    """After REBOOT: succeed only if the new slot starts and confirms.
+
+    On a failure that the device recovers from by itself (a fault, the
+    watchdog, a rollback) keep reading until the previous firmware is up
+    again, so that the device answers commands when this returns. Commands
+    sent while the bootloader runs would be lost.
+    """
     deadline = time.monotonic() + timeout
     confirmed = False
+    failure = None
     while True:
-        line = connection.read_line(deadline).rstrip("\r\n")
+        try:
+            line = connection.read_line(deadline).rstrip("\r\n")
+        except TransportError:
+            if failure is not None:
+                raise TransportError(failure) from None
+            raise
+
         if line.startswith("BOOT "):
             log(line, flush=True)
-        if line in ("BOOT HALT", f"BOOT ROLLBACK {target}"):
-            raise TransportError(f"Update failed, device reports: {line}")
-        if line.startswith("FAULT "):
-            raise TransportError(f"Update failed, device reports: {line}")
+        if line == "BOOT HALT":
+            raise TransportError("Update failed, device reports: BOOT HALT")
+        if failure is None and (
+            line == f"BOOT ROLLBACK {target}" or line.startswith("FAULT ")
+        ):
+            failure = f"Update failed, device reports: {line}"
         if line == "INFO FIRMWARE_CONFIRMED":
             confirmed = True
         if line.startswith("INFO FIRMWARE slot="):
             expected = f"INFO FIRMWARE slot={target} version={version}"
-            if line != expected:
-                raise TransportError(f"New firmware did not start; running: {line[5:]}")
+            if line != expected and failure is None:
+                failure = f"New firmware did not start; running: {line[5:]}"
         if line == "Signer firmware started":
+            if failure is not None:
+                raise TransportError(failure)
             if not confirmed:
                 raise TransportError("New firmware started but did not confirm itself.")
             return

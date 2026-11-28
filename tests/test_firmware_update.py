@@ -132,10 +132,38 @@ class FirmwareUpdateTests(unittest.TestCase):
         after_reboot = [
             "BOOT TRY B", "BOOT SLOT B OK version=2", "INFO TEST_HANG",
             "BOOT signer-lab bootloader", "BOOT ROLLBACK B", "BOOT SLOT A OK version=1",
+            "INFO FIRMWARE slot=A version=1", "Signer firmware started",
         ]
         with FakeDevice(after_reboot=after_reboot) as device:
+            start = time.monotonic()
             with self.assertRaisesRegex(TransportError, "ROLLBACK B"):
                 run_update(device, {"A": image(9), "B": image(2)})
+            # Returned as soon as the old firmware was up, not at the timeout.
+            self.assertLess(time.monotonic() - start, 4)
+
+    def test_failure_waits_until_the_previous_firmware_is_up(self):
+        # The old firmware prints its start line only after a delay; the
+        # host must not return (and send commands) before that.
+        after_reboot = ["BOOT ROLLBACK B", "BOOT SLOT A OK version=1"]
+        with FakeDevice(after_reboot=after_reboot) as device:
+            def late_start():
+                time.sleep(0.5)
+                device.write("INFO FIRMWARE slot=A version=1", "Signer firmware started")
+
+            threading.Thread(target=late_start, daemon=True).start()
+            start = time.monotonic()
+            with self.assertRaisesRegex(TransportError, "ROLLBACK B"):
+                run_update(device, {"A": image(9), "B": image(2)})
+            self.assertGreaterEqual(time.monotonic() - start, 0.5)
+
+    def test_failure_is_reported_even_if_the_device_stays_silent(self):
+        after_reboot = ["BOOT ROLLBACK B"]
+        with FakeDevice(after_reboot=after_reboot) as device:
+            with self.assertRaisesRegex(TransportError, "ROLLBACK B"):
+                firmware_update.update(
+                    device.port, {"A": image(9), "B": image(2)},
+                    timeout=1, log=lambda *a, **k: None,
+                )
 
     def test_old_firmware_still_running_is_reported(self):
         after_reboot = ["BOOT SLOT A OK version=1", "INFO FIRMWARE slot=A version=1",
