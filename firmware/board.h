@@ -55,6 +55,9 @@
 #define UART4_BRR    REG32(0x40004C08u)
 #define UART4_CR1    REG32(0x40004C0Cu)
 
+#define USART_SR_PE    (1u << 0)
+#define USART_SR_FE    (1u << 1)
+#define USART_SR_NE    (1u << 2)
 #define USART_SR_ORE   (1u << 3)
 #define USART_SR_RXNE  (1u << 5)
 #define USART_SR_TXE   (1u << 7)
@@ -95,8 +98,9 @@
  *   sector  2    0x08008000  16 KB  approval counter log A
  *   sector  3    0x0800C000  16 KB  key store
  *   sector  4    0x08010000  64 KB  approval counter log B
- *   sector  5    0x08020000 128 KB  application slot A (firmware/app.ld)
- *   sector  6    0x08040000 128 KB  application slot B (reserved)
+ *   sector  5    0x08020000 128 KB  application slot A (firmware/app-a.ld)
+ *   sector  6    0x08040000 128 KB  application slot B (firmware/app-b.ld)
+ *   sectors 7-8  0x08060000 2x128 KB boot state log
  */
 #define KEYSTORE_SECTOR  3u
 #define KEYSTORE_ADDRESS 0x0800C000u
@@ -108,12 +112,25 @@
 #define COUNTER_B_ADDRESS 0x08010000u
 #define COUNTER_B_SIZE    0x10000u
 
-/* Application slots (sectors 5 and 6, 128 KB each). Slot B is reserved
- * for A/B updates. */
+/* Application slots (sectors 5 and 6, 128 KB each), each holding a
+ * signed image linked for that slot. */
+#define SLOT_A_SECTOR  5u
 #define SLOT_A_ADDRESS 0x08020000u
-#define SLOT_A_SIZE    0x20000u
+#define SLOT_B_SECTOR  6u
 #define SLOT_B_ADDRESS 0x08040000u
-#define SLOT_B_SIZE    0x20000u
+#define SLOT_SIZE      0x20000u
+
+/* Boot state log (sectors 7 and 8, 128 KB each). */
+#define BOOTSTATE_A_SECTOR  7u
+#define BOOTSTATE_A_ADDRESS 0x08060000u
+#define BOOTSTATE_B_SECTOR  8u
+#define BOOTSTATE_B_ADDRESS 0x08080000u
+#define BOOTSTATE_SIZE      0x20000u
+
+/* System control block */
+#define SCB_VTOR  REG32(0xE000ED08u)
+#define SCB_AIRCR REG32(0xE000ED0Cu)
+#define SCB_AIRCR_SYSRESET (0x05FA0000u | (1u << 2))
 
 /* Independent watchdog */
 #define IWDG_KR      REG32(0x40003000u)

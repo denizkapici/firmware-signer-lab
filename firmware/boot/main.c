@@ -1,18 +1,27 @@
 /*
- * Secure bootloader: verifies the application in slot A and starts it
- * only if its Ed25519 signature is valid for the firmware signing key
- * compiled into this image. Otherwise it reports why and halts.
+ * Secure bootloader with A/B slots. It starts an application image only if
+ * its Ed25519 signature is valid for the firmware signing key compiled
+ * into this image and its version is not below the anti-rollback minimum.
  *
- * Deliberately minimal: no interrupts, no watchdog, polled UART output.
+ * Boot order (state in bootstate.c):
+ *   1. A pending slot that has not been tried: mark it tried, start it.
+ *   2. A pending slot that was tried but never confirmed: roll back.
+ *   3. The active (confirmed) slot.
+ *   4. Otherwise the other slot, if valid (fallback).
+ *   5. Otherwise halt.
+ *
+ * Deliberately simple: no interrupts, polled UART output. The watchdog is
+ * started just before jumping to an application.
  */
 
 #include <stdint.h>
 
 #include "board.h"
+#include "bootstate.h"
 #include "firmware_public_key.h"
 #include "image.h"
+#include "system.h"
 
-#define SCB_VTOR REG32(0xE000ED08u)
 #define USART_SR_TC (1u << 6)
 
 static void uart_init_polled(void)
@@ -85,6 +94,11 @@ static void start_application(const struct image_info *info, uint32_t vectors)
     while ((UART4_SR & USART_SR_TC) == 0u) {
     }
 
+    /* A started image must keep the watchdog fed: if a new image hangs
+     * before confirming itself, the reset brings us back here and the
+     * trial is rolled back. The application reconfigures it identically. */
+    watchdog_init();
+
     SCB_VTOR = vectors;
     __asm volatile ("dsb\n\tisb" ::: "memory");
     __asm volatile (
@@ -94,27 +108,88 @@ static void start_application(const struct image_info *info, uint32_t vectors)
     __builtin_unreachable();
 }
 
+/* Verifies one slot and prints "BOOT SLOT <X> <status> version=<n>". */
+static enum image_status check_slot(uint32_t slot, uint32_t min_version,
+                                    struct image_info *info)
+{
+    enum image_status status = image_verify(
+        (const uint8_t *)slot_address(slot), slot_address(slot), SLOT_SIZE,
+        firmware_public_key, info);
+
+    if (status == IMAGE_OK && info->version < min_version) {
+        status = IMAGE_TOO_OLD;
+    }
+
+    const char name[2] = { slot_name(slot), '\0' };
+    put("BOOT SLOT ");
+    put(name);
+    put(" ");
+    put(image_status_name(status));
+    if (status == IMAGE_OK || status == IMAGE_TOO_OLD) {
+        put(" version=");
+        put_u32(info->version);
+    }
+    put("\r\n");
+    return status;
+}
+
+static void report(const char *event, uint32_t slot)
+{
+    const char name[2] = { slot_name(slot), '\0' };
+    put("BOOT ");
+    put(event);
+    put(" ");
+    put(name);
+    put("\r\n");
+}
+
 int main(void)
 {
+    struct boot_state state;
     struct image_info info;
 
     uart_init_polled();
     put("BOOT signer-lab bootloader\r\n");
+    bootstate_load(&state);
 
-    enum image_status status = image_verify(
-        (const uint8_t *)SLOT_A_ADDRESS, SLOT_A_ADDRESS, SLOT_A_SIZE,
-        firmware_public_key, &info);
+    if (state.pending != SLOT_NONE) {
+        uint32_t pending = state.pending;
 
-    put("BOOT SLOT A ");
-    put(image_status_name(status));
-    if (status != IMAGE_OK) {
-        put("\r\n");
-        halt();
+        if (state.tried) {
+            /* The trial boot ended without a confirmation. */
+            report("ROLLBACK", pending);
+            state.pending = SLOT_NONE;
+            state.tried = 0u;
+            bootstate_store(&state);
+        } else {
+            report("TRY", pending);
+            if (check_slot(pending, state.min_version, &info) == IMAGE_OK) {
+                /* Record the attempt before starting it: if the new image
+                 * never confirms, the next reset rolls back. */
+                state.tried = 1u;
+                if (bootstate_store(&state)) {
+                    start_application(&info, slot_address(pending) + IMAGE_HEADER_SIZE);
+                }
+            }
+            state.pending = SLOT_NONE;
+            state.tried = 0u;
+            bootstate_store(&state);
+        }
     }
 
-    put(" version=");
-    put_u32(info.version);
-    put("\r\n");
+    uint32_t active = state.active;
+    if (check_slot(active, state.min_version, &info) == IMAGE_OK) {
+        start_application(&info, slot_address(active) + IMAGE_HEADER_SIZE);
+    }
 
-    start_application(&info, SLOT_A_ADDRESS + IMAGE_HEADER_SIZE);
+    /* The confirmed slot is unusable: start the other one if it is valid. */
+    uint32_t other = active ^ 1u;
+    if (check_slot(other, state.min_version, &info) == IMAGE_OK) {
+        report("FALLBACK", other);
+        state.active = (uint8_t)other;
+        bootstate_store(&state);
+        start_application(&info, slot_address(other) + IMAGE_HEADER_SIZE);
+    }
+
+    halt();
 }
