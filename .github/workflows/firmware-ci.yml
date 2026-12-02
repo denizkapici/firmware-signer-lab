@@ -44,8 +44,43 @@ jobs:
             --suppress=missingIncludeSystem \
             -Ifirmware -Ifirmware/boot firmware/*.c firmware/boot/*.c
 
-      - name: ruff (host client and tests)
-        run: python3 -m ruff check host tests
+      - name: ruff (host client, tests, fuzz seeds)
+        run: python3 -m ruff check host tests fuzz
+
+  fuzz:
+    name: Fuzz the firmware (libFuzzer, ASan, UBSan)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install clang with libFuzzer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-14 libclang-common-14-dev python3-venv
+          python3 -m venv "$RUNNER_TEMP/signer-host-venv"
+          HOST_PYTHON="$RUNNER_TEMP/signer-host-venv/bin/python"
+          "$HOST_PYTHON" -m pip install --only-binary=:all: -r requirements/host.txt
+          printf 'SIGNER_HOST_PYTHON=%s\n' "$HOST_PYTHON" >> "$GITHUB_ENV"
+
+      - name: Fuzz each target for 60 s
+        # Also replays the committed regression inputs in fuzz/corpus/.
+        # Longer runs: the weekly 'Fuzz' workflow.
+        env:
+          FUZZ_CC: clang-14
+        run: ./scripts/fuzz.sh 60
+
+      - name: Upload failing inputs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-crashes
+          path: fuzz/build/crashes/
+          if-no-files-found: ignore
 
   build-and-test:
     name: Build firmware and test in Renode

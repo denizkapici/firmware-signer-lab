@@ -25,3 +25,6 @@ __pycache__/
 # Python tooling
 *.egg-info/
 .ruff_cache/
+
+# Fuzzing output (binaries, generated seeds, grown corpus, crashes)
+/fuzz/build/

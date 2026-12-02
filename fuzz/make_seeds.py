@@ -1,0 +1,130 @@
+"""Write starting inputs for the fuzz targets (see docs/fuzzing.md).
+
+    python3 fuzz/make_seeds.py OUTPUT_DIR
+
+Seeds are valid conversations the fuzzer can mutate: a full approval with
+a button press, a cancel, a timeout, a complete signed firmware update
+(signed with the fuzz image key), and so on. Run with PYTHONPATH=host.
+"""
+
+import struct
+import sys
+from pathlib import Path
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from signer_lab import firmware_image
+
+# Special bytes understood by fuzz_protocol.c.
+OVERFLOW, WAIT_25MS, BUTTON, WAIT_6S = b"\xfc", b"\xfd", b"\xfe", b"\xff"
+
+FUZZ_IMAGE_KEY = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
+SLOT_A, SLOT_B = 0x08020000, 0x08040000
+HEADER = 0x200
+
+REQUEST_ID = "0123456789abcdef0123456789abcdef"
+DIGEST = "ab" * 32
+REQUEST = f"REQUEST3 {REQUEST_ID} {DIGEST} production 1999999999\n".encode()
+
+
+def line(text):
+    return text.encode() + b"\n"
+
+
+def small_image(slot_address, version):
+    """Smallest image the bootloader accepts: stack pointer and entry."""
+    application = struct.pack("<IIII", 0x20020000, slot_address + HEADER + 9, 0, 0)
+    return firmware_image.build_image(application, version, FUZZ_IMAGE_KEY)
+
+
+def update(image):
+    data = line(f"FWBEGIN {len(image)}")
+    for offset in range(0, len(image), 96):
+        data += line(f"FWDATA {offset} {image[offset:offset + 96].hex()}")
+    return data + line("FWEND")
+
+
+def protocol_seeds():
+    press = WAIT_25MS + BUTTON + WAIT_25MS + WAIT_25MS
+    image = small_image(SLOT_B, 2)
+    return {
+        "commands": b"".join(line(c) for c in (
+            "PING", "STATUS", "PUBKEY", "COUNTER", "BUTTON", "LED ON", "LED OFF",
+            "FWINFO", "CANCEL", "FWEND", "FWABORT", "NOPE")),
+        "approve": REQUEST + press,
+        "approve-twice": REQUEST + press + BUTTON + REQUEST + WAIT_25MS + press,
+        "cancel": REQUEST + line("STATUS") + line("CANCEL") + line("STATUS"),
+        "timeout": REQUEST + WAIT_6S,
+        "held-button": BUTTON + REQUEST + WAIT_25MS + BUTTON + WAIT_25MS + BUTTON + WAIT_25MS,
+        "busy": REQUEST + REQUEST + line("FWBEGIN 1024") + line("REBOOT"),
+        "update": update(image) + line("FWINFO"),
+        "update-then-request": line("FWBEGIN 1024") + REQUEST + line("FWABORT") + REQUEST,
+        "update-old-version": update(small_image(SLOT_B, 0)),
+        "update-bad-signature": update(image[:100] + b"\x00" + image[101:]),
+        "update-reboot": update(image) + line("REBOOT"),
+        "errors": b"PING\x01\n" + b"A" * 300 + b"\n" + b"PI" + OVERFLOW + b"NG\n"
+                  + line("REQUEST3") + line("REQUEST3 x y z 1") + line("FWDATA 0 zz"),
+    }
+
+
+def image_seeds():
+    def framed(flags, slot_units, image):
+        return bytes([flags]) + struct.pack("<H", slot_units) + image
+
+    valid_a = small_image(SLOT_A, 7)
+    valid_b = small_image(SLOT_B, 7)
+    return {
+        "valid-a": framed(0, 255, valid_a),
+        "valid-b": framed(2, 255, valid_b),
+        "resign-a": framed(1, 255, valid_a),
+        "resign-b-in-a": framed(1, 255, valid_b),
+        "erased": framed(1, 255, b"\xff" * 16),
+        "small-slot": framed(1, 0, valid_a),
+        "tampered": framed(0, 255, valid_a[:-1] + b"\x00"),
+    }
+
+
+def flash_log_seeds():
+    erased = b"\x00"
+
+    def raw(words):
+        data = b"".join(struct.pack("<I", w) for w in words)
+        data += b"\xff" * (-len(data) % 8)
+        return b"\x01" + bytes([len(data) // 8]) + data
+
+    counter_entries = raw([5, ~5 & 0xFFFFFFFF, 9, ~9 & 0xFFFFFFFF, 7, 0])
+    record = [3, 0x5A00FF00, 4]
+    boot_record = raw(record + [~(record[0] ^ record[1] ^ record[2]) & 0xFFFFFFFF])
+    full = b"\x02\x05\x00\x00\x00"
+    ops = (b"\x00" * 3 + b"\x01\x01\x01\x00\x09" + b"\x02" + b"\x00"
+           + b"\x03\x01\x01\xff\x00\xff\x00" + b"\x00" + b"\x02"
+           + b"\x03\x00\x03\x00\x00\x00\x00" + b"\x01\x00\x02\x01\x0a" + b"\x02"
+           + b"\x04\x00" + b"\x04\x01")
+    return {
+        "empty": erased * 5 + ops,
+        "existing": counter_entries + erased + boot_record + erased + erased + ops,
+        "full-counter": full + erased + erased + erased + erased + b"\x00" * 4 + b"\x02",
+        "full-bootstate": erased + erased + full + erased + erased + b"\x01\x00\x00\x00\x01" * 3,
+        "power-cuts": erased * 5 + (b"\x03\x01\x02\x00\x00\x00\x00\x00\x00") * 4,
+        "keystore": erased * 4 + b"\x01\x0c" + b"\x00" * 96 + b"\x04\x00\x04\x01",
+    }
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    output = Path(sys.argv[1])
+    for target, seeds in (
+        ("fuzz_protocol", protocol_seeds()),
+        ("fuzz_image", image_seeds()),
+        ("fuzz_flash_logs", flash_log_seeds()),
+    ):
+        directory = output / target
+        directory.mkdir(parents=True, exist_ok=True)
+        for name, data in seeds.items():
+            (directory / name).write_bytes(data)
+    print(f"Seeds written to {output}")
+
+
+if __name__ == "__main__":
+    main()

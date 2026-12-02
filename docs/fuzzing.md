@@ -1,0 +1,87 @@
+# Fuzzing
+
+The firmware's input handling and its flash logs are fuzzed on the host
+with [libFuzzer](https://llvm.org/docs/LibFuzzer.html), AddressSanitizer
+and UndefinedBehaviorSanitizer (threat T9 in the
+[threat model](threat-model.md)).
+
+The firmware sources are compiled **unchanged**. Only the hardware drivers
+(`flash.c`, `uart.c`, `gpio.c`, `rng.c`, `system.c`) are replaced by
+[`fuzz/platform.c`](../fuzz/platform.c):
+
+- the 1 MB STM32F407 flash is simulated by memory mapped at its real
+  address, `0x08000000`, so the firmware's flash addresses work as they
+  are;
+- the simulated flash behaves like the chip: an erase sets a sector to
+  `0xFF`, programming can only clear bits, and faults can be injected (an
+  error after a partial write, or a power cut in the middle of a write or
+  an erase);
+- UART output is captured and checked; button, time and the RNG are
+  driven by the fuzz input.
+
+Each `fuzz/wrap_*.c` file includes one firmware module and adds a function
+that zeroes its static variables, which is what a reset does to RAM.
+
+## Targets
+
+| Target | Code under test | What is checked besides crashes and sanitizer reports |
+| --- | --- | --- |
+| `fuzz_protocol` | `protocol.c`, `approval.c`, `update.c`, `counter.c`, `bootstate.c`, `keystore.c`, `signer_crypto.c`, `image.c`: the whole UART command handling of a booted device | Every answer is a complete line of printable ASCII with a known first word. `APPROVED3` carries a valid device signature over exactly the fields that were `PENDING3`, with a counter higher than any before and already stored in flash. An approval and an image transfer are never open together; the LED is on while an approval is pending. `FWSTAGED` really records the new slot. Flash is only written where the firmware may write, and no word is programmed twice without an erase. |
+| `fuzz_image` | `boot/image.c`, the bootloader's image check | An accepted image has exactly the signature the key holder makes for it (no bypass), a valid size, a stack pointer in RAM and an entry point inside the image. Reads past the slot are caught by AddressSanitizer. |
+| `fuzz_flash_logs` | `counter.c`, `bootstate.c`, `keystore.c` on arbitrary old flash contents, with flash errors and power cuts | The counter never returns a value twice, also across resets and power cuts. A stored boot state is read back after a reset (or, after failed stores, one of those). A loaded boot state is always in range. An existing key store is never replaced; a READY key store holds a matching key pair. |
+
+`fuzz_protocol` input bytes are UART bytes, except `0xFC` (lost bytes),
+`0xFD` (25 ms pass), `0xFE` (button changes state) and `0xFF` (6 s pass).
+The other input formats are described at the top of each target.
+
+## Running
+
+Requires clang with libFuzzer (Ubuntu: `sudo apt install clang`) and the
+host Python package (for the seed inputs):
+
+```sh
+./scripts/fuzz.sh            # build, then 60 s per target
+./scripts/fuzz.sh 600        # 10 minutes per target
+./scripts/fuzz.sh run fuzz_flash_logs 300
+```
+
+Output is in `fuzz/build/`: the grown corpus in `corpus/<target>` and
+failing inputs in `crashes/`. To look at a failing input:
+
+```sh
+FUZZ_VERBOSE=1 ./scripts/fuzz.sh reproduce fuzz_protocol fuzz/build/crashes/<file>
+```
+
+`FUZZ_VERBOSE=1` prints the device's answers (`fuzz_protocol`) or every
+operation (`fuzz_flash_logs`).
+
+Inputs that once found a bug are committed in `fuzz/corpus/<target>/` and
+replayed on every run, so the bug cannot come back unnoticed.
+
+## In CI
+
+- Every push and pull request: each target runs for 60 s (job *Fuzz the
+  firmware*), including the committed regression inputs. Failing inputs
+  are uploaded as the `fuzz-crashes` artifact.
+- Weekly, and on demand from *Actions → Fuzz → Run workflow*: a longer run
+  (15 minutes per target by default). The grown corpus and any failing
+  inputs are uploaded as `fuzz-results`.
+
+## Found so far
+
+- **Boot state sequence reuse** (`fuzz_flash_logs`, fixed in v0.8.0).
+  When the flash reported an error for a boot state write that had in fact
+  reached the flash, the sequence number was not consumed. The next,
+  successful write then used the same number, and at the next boot the
+  older record won: for example an update the host had been told could not
+  be staged (`ERR STATE_WRITE_FAILED`) could still be started. Sequence
+  numbers are now never reused, like log slots. Regression input:
+  `fuzz/corpus/fuzz_flash_logs/bootstate-sequence-reuse`.
+
+## Limits
+
+- The fuzzers run the C code on the host, not on the Cortex-M4: timing,
+  interrupts and the real flash controller are not covered (Renode tests
+  cover those paths functionally).
+- The fault model is the one described above; it does not model flash
+  wear-out or bit flips in data that was already written.
