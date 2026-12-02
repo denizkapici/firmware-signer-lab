@@ -1,13 +1,14 @@
 ENTRY(Reset_Handler)
 
 /*
- * Application image, started by the bootloader from slot A.
+ * Application image for slot A (sector 5):
  *
  *   0x08020000  512-byte image header (written by the signing tool)
  *   0x08020200  vector table, then code
  *
- * The vector table must be 512-byte aligned for VTOR (98 entries).
- * See docs/secure-boot.md for the full flash layout.
+ * The same sources are linked a second time for slot B (app-b.ld), so the
+ * bootloader can run either slot in place. The vector table must be
+ * 512-byte aligned for VTOR (98 entries). See docs/secure-boot.md.
  */
 MEMORY
 {

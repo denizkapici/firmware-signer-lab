@@ -43,7 +43,8 @@ enum image_status {
     IMAGE_BAD_HEADER,     /* magic, header version or reserved bytes */
     IMAGE_BAD_SIZE,       /* zero, unaligned or larger than the slot */
     IMAGE_BAD_SIGNATURE,
-    IMAGE_BAD_VECTORS     /* stack pointer or entry point out of range */
+    IMAGE_BAD_VECTORS,    /* stack pointer or entry point out of range */
+    IMAGE_TOO_OLD         /* valid, but older than the anti-rollback minimum */
 };
 
 struct image_info {

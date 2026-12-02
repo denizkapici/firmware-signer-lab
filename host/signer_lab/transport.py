@@ -34,72 +34,41 @@ def _write_all(fd, data, deadline):
 def _is_device_notice(line):
     """Lines a (re)starting device prints that answer no command."""
     if line.startswith("BOOT "):
-        # Bootloader output. Anything but a successful start means the
-        # application will not run and nothing will answer.
-        text = line.rstrip("\r\n")
-        if text == "BOOT HALT" or (
-            text.startswith("BOOT SLOT ") and " OK" not in text
-        ):
-            raise TransportError("Device did not boot: " + text)
+        # Bootloader output. A rejected slot can still be followed by a
+        # rollback or fallback to the other slot; only a halt is final.
+        if line.rstrip("\r\n") == "BOOT HALT":
+            raise TransportError("Device did not boot: BOOT HALT")
         return True
     return line == STARTUP_LINE or line.startswith(("INFO ", "WARN "))
 
 
-def _session(port, command, timeout, handle_line, max_line, log):
-    """Send `command`, then feed each answer line to `handle_line` until it
-    returns something other than None, and return that value."""
-    fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
-    old_settings = None
+class Connection:
+    """One open serial/PTY connection for several commands."""
 
-    try:
-        old_settings = termios.tcgetattr(fd)
-        tty.setraw(fd)
-        termios.tcflush(fd, termios.TCIFLUSH)
+    def __init__(self, port, *, max_line=512, log=print):
+        self.port = port
+        self.max_line = max_line
+        self.log = log
+        self.fd = None
+        self._old_settings = None
+        self._buffer = bytearray()
 
-        deadline = time.monotonic() + timeout
-        _write_all(fd, (command + "\r\n").encode("ascii"), deadline)
-        log(f"Sent: {command}", flush=True)
-
-        buffer = bytearray()
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TransportError("Host timed out; firmware result is unknown.")
-
-            readable, _, _ = select.select([fd], [], [], remaining)
-            if not readable:
-                raise TransportError("Host timed out; firmware result is unknown.")
-
-            try:
-                chunk = os.read(fd, 4096)
-            except BlockingIOError:
-                continue
-            if not chunk:
-                raise TransportError("UART connection closed.")
-
-            for byte in chunk:
-                buffer.append(byte)
-                if len(buffer) > max_line:
-                    raise TransportError("UART response line is too long.")
-                if byte != 10:
-                    continue
-
-                line = buffer.decode("ascii")
-                buffer.clear()
-
-                if _is_device_notice(line):
-                    continue
-                if line.startswith("ERR ") or line.startswith("FAULT "):
-                    raise TransportError("Firmware: " + line.rstrip("\r\n"))
-
-                result = handle_line(line)
-                if result is not None:
-                    return result
-    finally:
+    def __enter__(self):
+        self.fd = os.open(self.port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
         try:
-            if old_settings is not None:
+            self._old_settings = termios.tcgetattr(self.fd)
+            tty.setraw(self.fd)
+            termios.tcflush(self.fd, termios.TCIFLUSH)
+        except BaseException:
+            os.close(self.fd)
+            raise
+        return self
+
+    def __exit__(self, *exc_info):
+        try:
+            if self._old_settings is not None:
                 try:
-                    termios.tcsetattr(fd, termios.TCSANOW, old_settings)
+                    termios.tcsetattr(self.fd, termios.TCSANOW, self._old_settings)
                 except termios.error as error:
                     # A disconnected PTY cannot restore terminal settings.
                     if error.args[0] not in (5, 6):
@@ -107,7 +76,66 @@ def _session(port, command, timeout, handle_line, max_line, log):
                             "Could not restore UART terminal settings."
                         ) from error
         finally:
-            os.close(fd)
+            os.close(self.fd)
+
+    def send(self, command, timeout, *, quiet=False):
+        _write_all(self.fd, (command + "\r\n").encode("ascii"), time.monotonic() + timeout)
+        if not quiet:
+            self.log(f"Sent: {command}", flush=True)
+
+    def read_line(self, deadline):
+        """Next complete line, unfiltered (including its line ending)."""
+        while True:
+            newline = self._buffer.find(b"\n")
+            if newline >= 0:
+                line = bytes(self._buffer[:newline + 1])
+                del self._buffer[:newline + 1]
+                return line.decode("ascii")
+            if len(self._buffer) > self.max_line:
+                raise TransportError("UART response line is too long.")
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TransportError("Host timed out; firmware result is unknown.")
+            readable, _, _ = select.select([self.fd], [], [], remaining)
+            if not readable:
+                raise TransportError("Host timed out; firmware result is unknown.")
+            try:
+                chunk = os.read(self.fd, 4096)
+            except BlockingIOError:
+                continue
+            if not chunk:
+                raise TransportError("UART connection closed.")
+            self._buffer.extend(chunk)
+
+    def read_answer(self, deadline):
+        """Next line that answers a command (device notices skipped)."""
+        while True:
+            line = self.read_line(deadline)
+            if len(line) > self.max_line:
+                raise TransportError("UART response line is too long.")
+            if _is_device_notice(line):
+                continue
+            if line.startswith("ERR ") or line.startswith("FAULT "):
+                raise TransportError("Firmware: " + line.rstrip("\r\n"))
+            return line
+
+    def ask(self, command, timeout, *, quiet=False):
+        """Send a command with a single answer line; return it stripped."""
+        self.send(command, timeout, quiet=quiet)
+        return self.read_answer(time.monotonic() + timeout).rstrip("\r\n")
+
+
+def _session(port, command, timeout, handle_line, max_line, log):
+    """Send `command`, then feed each answer line to `handle_line` until it
+    returns something other than None, and return that value."""
+    with Connection(port, max_line=max_line, log=log) as connection:
+        deadline = time.monotonic() + timeout
+        connection.send(command, timeout)
+        while True:
+            result = handle_line(connection.read_answer(deadline))
+            if result is not None:
+                return result
 
 
 def query(port, command, timeout, *, max_line=512, log=print):

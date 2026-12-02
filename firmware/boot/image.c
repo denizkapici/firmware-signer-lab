@@ -82,6 +82,7 @@ const char *image_status_name(enum image_status status)
     case IMAGE_BAD_SIZE:      return "BAD_SIZE";
     case IMAGE_BAD_SIGNATURE: return "BAD_SIGNATURE";
     case IMAGE_BAD_VECTORS:   return "BAD_VECTORS";
+    case IMAGE_TOO_OLD:       return "TOO_OLD";
     default:                  return "UNKNOWN";
     }
 }

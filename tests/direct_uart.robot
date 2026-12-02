@@ -21,10 +21,14 @@ Prepare Direct UART
     Reset Emulation
     Execute Command    mach create "SignerLab"
     Execute Command    machine LoadPlatformDescription @${CURDIR}/../simulation/signer.repl
-    # Emulate a factory-blank chip: data sectors 2, 3 and 4 read 0xFF.
+    # Emulate a factory-blank chip: sectors 2-8 read 0xFF.
     Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-16k.bin 0x08008000
     Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-16k.bin 0x0800C000
     Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-64k.bin 0x08010000
+    Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-128k.bin 0x08020000
+    Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-128k.bin 0x08040000
+    Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-128k.bin 0x08060000
+    Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-128k.bin 0x08080000
     # Signed application in slot A, written once like a real flash image.
     Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/signer-slot-a.bin 0x08020000
     # On every reset the bootloader starts and verifies slot A.
@@ -61,6 +65,44 @@ Enroll Device
     Should Be Equal As Integers    ${result.rc}    0
     Should Contain    ${result.stdout}    ENROLLED ED25519-SHA256-
     File Should Exist    ${PTY_DIR}/device.hex
+
+Run Signer CLI While Emulating
+    [Arguments]    @{arguments}
+    ${result}=    Run While Emulating    -m    signer_lab    @{arguments}
+    RETURN    ${result}
+
+Run While Emulating
+    [Documentation]    Run host Python while the simulated device keeps running.
+    [Arguments]    @{arguments}
+    ${process}=    Start Process
+    ...    %{SIGNER_HOST_PYTHON=python3}    @{arguments}
+    ...    env:PYTHONPATH=${HOST_DIR}
+    ...    stdout=${PTY_DIR}/cli.stdout    stderr=${PTY_DIR}/cli.stderr
+    FOR    ${index}    IN RANGE    6000
+        Execute Command    emulation RunFor "0.020"
+        ${running}=    Is Process Running    ${process}
+        IF    not ${running}    BREAK
+        Sleep    5 milliseconds
+    END
+    ${result}=    Wait For Process    ${process}    timeout=5 seconds    on_timeout=kill
+    Log    ${result.stdout}
+    Log    ${result.stderr}
+    RETURN    ${result}
+
+Sign Image
+    [Arguments]    ${binary}    ${slot}    ${version}    ${out}
+    ${result}=    Run Signer CLI    firmware    sign    ${binary}    --slot    ${slot}
+    ...    --key    %{FIRMWARE_SIGNING_KEY=${CURDIR}/../firmware/build/dev-firmware-signing.key}
+    ...    --version    ${version}    --out    ${out}
+    Should Be Equal As Integers    ${result.rc}    0    ${result.stderr}
+
+Update Firmware
+    [Arguments]    ${slot_a}    ${slot_b}
+    ${result}=    Run Signer CLI While Emulating    firmware    update
+    ...    --port    ${PTY_DIR}/uart    --slot-a    ${slot_a}    --slot-b    ${slot_b}
+    ...    --public-key-file    ${CURDIR}/../firmware/build/firmware-public-key.hex
+    ...    --timeout    60
+    RETURN    ${result}
 
 Run Signer CLI
     [Arguments]    @{arguments}
@@ -170,3 +212,54 @@ Firmware Timeout Should Not Consume Approval
     ...    ${PTY_DIR}/approvals.sqlite3
     Should Be Equal As Integers    ${check.rc}    0
     Should Be Empty    ${check.stderr}
+
+Firmware Update Over UART Should Switch Slots And Block Downgrades
+    [Timeout]    300 seconds
+    ${build}=    Set Variable    ${CURDIR}/../firmware/build
+    Sign Image    ${build}/signer-b.bin    b    2    ${PTY_DIR}/b-v2.bin
+    Sign Image    ${build}/signer.bin    a    3    ${PTY_DIR}/a-v3.bin
+
+    # v1 in slot A -> v2 in slot B
+    ${result}=    Update Firmware    ${build}/signer-slot-a.bin    ${PTY_DIR}/b-v2.bin
+    Should Be Equal As Integers    ${result.rc}    0    ${result.stderr}
+    Should Contain    ${result.stdout}    UPDATED slot A v1 -> slot B v2 (minimum now 2)
+
+    # v2 in slot B -> v3 in slot A
+    ${result}=    Update Firmware    ${PTY_DIR}/a-v3.bin    ${PTY_DIR}/b-v2.bin
+    Should Be Equal As Integers    ${result.rc}    0    ${result.stderr}
+    Should Contain    ${result.stdout}    UPDATED slot B v2 -> slot A v3 (minimum now 3)
+
+    # The device key and the approval counter survive updates.
+    ${result}=    Run Signer CLI While Emulating    firmware    info    --port    ${PTY_DIR}/uart
+    Should Contain    ${result.stdout}    slot=A version=3 min=3 pending=none
+
+    # A correctly signed but older image is refused by the host...
+    ${result}=    Update Firmware    ${build}/signer-slot-a.bin    ${PTY_DIR}/b-v2.bin
+    Should Be Equal As Integers    ${result.rc}    1
+    Should Contain    ${result.stderr}    below the device minimum
+
+Device Should Refuse A Downgrade Even If The Host Does Not Check
+    [Timeout]    300 seconds
+    ${build}=    Set Variable    ${CURDIR}/../firmware/build
+    Sign Image    ${build}/signer-b.bin    b    2    ${PTY_DIR}/b-v2.bin
+    Sign Image    ${build}/signer.bin    a    1    ${PTY_DIR}/a-v1.bin
+    ${result}=    Update Firmware    ${build}/signer-slot-a.bin    ${PTY_DIR}/b-v2.bin
+    Should Be Equal As Integers    ${result.rc}    0    ${result.stderr}
+    # Correctly signed slot A image, version 1 < minimum 2: the device
+    # must refuse to stage it.
+    ${result}=    Run While Emulating    ${CURDIR}/upload_only.py
+    ...    ${PTY_DIR}/uart    ${PTY_DIR}/a-v1.bin    A
+    Should Be Equal As Integers    ${result.rc}    1
+    Should Contain    ${result.stderr}    ERR IMAGE TOO_OLD
+    ${result}=    Run Signer CLI While Emulating    firmware    info    --port    ${PTY_DIR}/uart
+    Should Contain    ${result.stdout}    slot=B version=2 min=2 pending=none
+
+Unconfirmed New Firmware Should Be Rolled Back And Reported
+    [Timeout]    300 seconds
+    ${build}=    Set Variable    ${CURDIR}/../firmware/build
+    Sign Image    ${build}/test-hang-b.bin    b    2    ${PTY_DIR}/hang-v2.bin
+    ${result}=    Update Firmware    ${build}/signer-slot-a.bin    ${PTY_DIR}/hang-v2.bin
+    Should Be Equal As Integers    ${result.rc}    1
+    Should Contain    ${result.stderr}    ROLLBACK B
+    ${result}=    Run Signer CLI While Emulating    firmware    info    --port    ${PTY_DIR}/uart
+    Should Contain    ${result.stdout}    slot=A version=1 min=1 pending=none

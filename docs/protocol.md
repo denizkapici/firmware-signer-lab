@@ -107,8 +107,11 @@ These can appear at any time and are not answers to a command:
 
 | Line | Meaning |
 | --- | --- |
-| `BOOT signer-lab bootloader`, `BOOT SLOT A OK version=<n>` | Bootloader verified and started the application ([secure-boot.md](secure-boot.md)). Commands sent before the application starts are lost. |
-| `BOOT SLOT A <EMPTY/BAD_...>`, `BOOT HALT` | No valid application image: the device will not answer. |
+| `BOOT signer-lab bootloader`, `BOOT SLOT <X> OK version=<n>` | Bootloader verified and started an application ([secure-boot.md](secure-boot.md)). Commands sent before the application starts are lost. |
+| `BOOT TRY <X>`, `BOOT ROLLBACK <X>`, `BOOT FALLBACK <X>` | A/B decisions of the bootloader. |
+| `BOOT SLOT <X> <EMPTY/BAD_.../TOO_OLD>` | That slot was rejected; another may still start. |
+| `BOOT HALT` | No bootable image: the device will not answer. |
+| `INFO FIRMWARE slot=<X> version=<n>`, `INFO FIRMWARE_CONFIRMED` | Running image; a trial image confirmed itself. |
 | `Signer firmware started` | Boot finished. |
 | `INFO KEY_GENERATED` / `INFO KEY_LOADED` | Key store state at boot. |
 | `INFO COUNTER <n>` | Counter value found in flash at boot. |
@@ -116,9 +119,16 @@ These can appear at any time and are not answers to a command:
 | `WARN WATCHDOG_RESET` | The previous run ended in a watchdog reset (real hardware; Renode does not model the reset flags). |
 | `FAULT pc=… lr=… cfsr=… hfsr=… bfar=…` | A CPU fault occurred. The LED blinks rapidly and the watchdog resets the device about 4 s later. |
 
-The host client skips `INFO`/`WARN` lines, successful `BOOT` lines and the
-start line, and aborts the exchange on `FAULT`, `BOOT HALT` or a failed
-`BOOT SLOT` line.
+The host client skips `INFO`/`WARN`/`BOOT` lines and the start line, and
+aborts the exchange on `FAULT` or `BOOT HALT`.
+
+Firmware update commands (`FWINFO`, `FWBEGIN`, `FWDATA`, `FWEND`,
+`FWABORT`, `REBOOT`) are described in [secure-boot.md](secure-boot.md).
+While an update transfer is open, `REQUEST3` answers `ERR BUSY`.
+
+Bytes received with a framing, noise or parity error (a line break or a
+glitch, typical at power-up) are dropped, and anything latched in the UART
+before the application is ready is discarded.
 
 ## Host side
 

@@ -91,42 +91,74 @@ link() {
     arm-none-eabi-objcopy -O binary "$BUILD/$2.elf" "$BUILD/$2.bin"
 }
 
-compile "$BUILD/app" \
-    firmware/startup.s \
-    firmware/main.c \
-    firmware/system.c \
-    firmware/gpio.c \
-    firmware/uart.c \
-    firmware/protocol.c \
-    firmware/approval.c \
-    firmware/fault.c \
-    firmware/rng.c \
-    firmware/flash.c \
-    firmware/keystore.c \
-    firmware/counter.c \
-    firmware/runtime.c \
+APP_SOURCES=(
+    firmware/startup.s
+    firmware/main.c
+    firmware/system.c
+    firmware/gpio.c
+    firmware/uart.c
+    firmware/protocol.c
+    firmware/approval.c
+    firmware/fault.c
+    firmware/rng.c
+    firmware/flash.c
+    firmware/keystore.c
+    firmware/counter.c
+    firmware/bootstate.c
+    firmware/update.c
+    firmware/boot/image.c
+    firmware/runtime.c
     firmware/signer_crypto.c
-link firmware/app.ld signer
+)
+
+# The application is compiled once and linked for each slot, so the
+# bootloader can run either slot in place.
+compile "$BUILD/app" "${APP_SOURCES[@]}"
+APP_OBJECTS=("${OBJECTS[@]}")
+link firmware/app-a.ld signer
+link firmware/app-b.ld signer-b
+
+# Test-only variant for slot B: correctly signed, but it hangs before
+# confirming itself, so the bootloader must roll back. Never deploy it.
+arm-none-eabi-gcc "${COMMON_FLAGS[@]}" "${PROJECT_WARNINGS[@]}" \
+    -DSIGNER_TEST_HANG_BEFORE_CONFIRM -c firmware/main.c -o "$BUILD/app/main-test-hang.o"
+OBJECTS=()
+for object in "${APP_OBJECTS[@]}"; do
+    if [ "$object" = "$BUILD/app/main.o" ]; then
+        object="$BUILD/app/main-test-hang.o"
+    fi
+    OBJECTS+=("$object")
+done
+link firmware/app-b.ld test-hang-b
 
 compile "$BUILD/boot" \
     firmware/startup.s \
     firmware/boot/main.c \
     firmware/boot/image.c \
+    firmware/bootstate.c \
+    firmware/flash.c \
+    firmware/system.c \
     firmware/runtime.c
 link firmware/boot/boot.ld bootloader
 
-./scripts/signer-lab firmware sign "$BUILD/signer.bin" \
-    --key "$SIGNING_KEY" --version "$VERSION" --out "$BUILD/signer-slot-a.bin"
+for slot in a b; do
+    binary="$BUILD/signer.bin"
+    [ "$slot" = b ] && binary="$BUILD/signer-b.bin"
+    ./scripts/signer-lab firmware sign "$binary" --slot "$slot" \
+        --key "$SIGNING_KEY" --version "$VERSION" --out "$BUILD/signer-slot-$slot.bin"
+done
 
-arm-none-eabi-size "$BUILD/bootloader.elf" "$BUILD/signer.elf"
+arm-none-eabi-size "$BUILD/bootloader.elf" "$BUILD/signer.elf" "$BUILD/signer-b.elf"
 
-# Factory-blank flash (0xFF) for the data sectors: 16 KB (sectors 2, 3)
-# and 64 KB (sector 4). Renode starts flash zero-filled; tests load these
+# Factory-blank flash (0xFF): 16 KB (sectors 2, 3), 64 KB (sector 4) and
+# 128 KB (sectors 5-8). Renode starts flash zero-filled; tests load these
 # once to emulate a new chip.
 head -c 16384 /dev/zero | tr '\0' '\377' > "$BUILD/blank-16k.bin"
 head -c 65536 /dev/zero | tr '\0' '\377' > "$BUILD/blank-64k.bin"
+head -c 131072 /dev/zero | tr '\0' '\377' > "$BUILD/blank-128k.bin"
 
-printf '\nBuild finished (device-generated key, secure boot)\n'
+printf '\nBuild finished (device-generated key, secure boot, A/B slots)\n'
 printf 'Bootloader:  %s\n' "$BUILD/bootloader.elf"
-printf 'Application: %s (signed slot image: %s)\n' "$BUILD/signer.elf" "$BUILD/signer-slot-a.bin"
+printf 'Application: %s, %s (signed: %s, %s)\n' "$BUILD/signer.elf" "$BUILD/signer-b.elf" \
+    "$BUILD/signer-slot-a.bin" "$BUILD/signer-slot-b.bin"
 printf 'Firmware public key: %s\n' "$(cat "$BUILD/firmware-public-key.hex")"

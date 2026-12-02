@@ -7,10 +7,11 @@ firmware that signs a release only after a physical button press, and a
 host client that turns that signature into a single-use deployment
 approval. Developed and tested entirely in simulation (Renode) and CI.
 
-> **Status: lab project (v0.5).** The device generates its own Ed25519 key
+> **Status: lab project (v0.6).** The device generates its own Ed25519 key
 > on first boot from the hardware RNG and only ever reveals the public
 > key. Every signature carries a monotonic counter stored in flash. A
-> secure bootloader starts only firmware signed with the release key. The key lives in ordinary MCU flash, so protect a real board with
+> secure bootloader starts only firmware signed with the release key, and
+> updates over the UART go to an A/B slot with automatic rollback. The key lives in ordinary MCU flash, so protect a real board with
 > read-out protection; see [key management](docs/key-management.md), the
 > [threat model](docs/threat-model.md) and the [roadmap](docs/roadmap.md).
 
@@ -46,10 +47,10 @@ receipt can be verified offline later.
 | Part | Contents |
 | --- | --- |
 | [`hardware/`](hardware/) | KiCad 10 project: STM32F407VGT6 (LQFP-100), AP2112K-3.3 regulator, SWD, UART header, reset and approve buttons, status LED. 2-layer, 60 × 50 mm, ERC/DRC clean. |
-| [`firmware/`](firmware/) | C11 and Thumb-2 assembly, no HAL or libc. Secure bootloader ([`firmware/boot/`](firmware/boot/)) that verifies the signed application image. Application: startup and full vector table, interrupt-driven UART with ring buffer, approval state machine, hardware RNG and flash drivers, on-device key generation and key store, wear-levelled monotonic counter in flash, fault reporting, watchdog, Ed25519 via vendored [Monocypher](https://monocypher.org) 4.0.3. |
+| [`firmware/`](firmware/) | C11 and Thumb-2 assembly, no HAL or libc. Secure bootloader ([`firmware/boot/`](firmware/boot/)) with A/B slots, trial boot, rollback and anti-rollback. Application: startup and full vector table, interrupt-driven UART with ring buffer, approval state machine, hardware RNG and flash drivers, on-device key generation and key store, wear-levelled monotonic counter in flash, fault reporting, watchdog, Ed25519 via vendored [Monocypher](https://monocypher.org) 4.0.3. |
 | [`simulation/`](simulation/) | Renode platform matching the board's pins (UART4, PA0 button, PD12 LED). |
 | [`host/signer_lab/`](host/signer_lab/) | Python client: V3 protocol, PTY/serial transport, receipts, SQLite single-use store with per-device counter tracking, CLI. |
-| [`tests/`](tests/) | 96 Python unit tests (including the bootloader's C verifier built for the host); 42 Robot Framework tests in Renode (secure boot accept/reject paths, firmware behaviour, key generation and persistence, counter persistence, rotation and torn writes, end-to-end host ↔ firmware, Ed25519 on Cortex-M4). |
+| [`tests/`](tests/) | 108 Python unit tests (including the bootloader's C verifier built for the host); 55 Robot Framework tests in Renode (secure boot accept/reject paths, A/B update, rollback and downgrade refusal, firmware behaviour, key generation and persistence, counter persistence, rotation and torn writes, end-to-end host ↔ firmware, Ed25519 on Cortex-M4). |
 | [`docs/`](docs/) | [Protocol](docs/protocol.md), [secure boot](docs/secure-boot.md), [key management](docs/key-management.md), [threat model](docs/threat-model.md), [roadmap](docs/roadmap.md). |
 
 ## Quick start
@@ -112,6 +113,17 @@ Then verify the receipt offline, and see that it cannot be used twice:
 # Error: Mismatched or already consumed approval.
 ```
 
+Install a new firmware version over the UART (it goes to slot B, is tried
+once and confirmed; the device key and counter are kept):
+
+```bash
+./scripts/signer-lab firmware sign firmware/build/signer-b.bin --slot b \
+  --key firmware/build/dev-firmware-signing.key --version 2 --out /tmp/slot-b-v2.bin
+./scripts/signer-lab firmware update --port /tmp/signer-uart \
+  --slot-a firmware/build/signer-slot-a.bin --slot-b /tmp/slot-b-v2.bin
+# UPDATED slot A v1 -> slot B v2 (minimum now 2)
+```
+
 ## CI
 
 Every push and pull request runs, on GitHub Actions:
@@ -137,8 +149,9 @@ Actions are pinned to commit SHAs and kept up to date by Dependabot.
 - Single use and the counter high-water mark are both kept in the host
   database; rolling it back re-opens approvals (threat T7). The device
   counter makes such a rollback visible but does not prevent it.
-- Secure boot has no anti-rollback or A/B update path yet, and builds use
-  a development firmware signing key (threats T10, T10a; roadmap 2b, 3).
+- Builds use a development firmware signing key unless a release key is
+  provided (threat T10a; roadmap 3). The bootloader itself is not
+  write-protected in simulation.
 - The PCB has not been manufactured. Renode runs its own STM32F4 model, so
   the tests validate the firmware, not the copper.
 

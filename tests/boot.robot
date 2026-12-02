@@ -30,8 +30,10 @@ Create Board
     Execute Command    sysbus LoadBinary @${BUILD}/blank-16k.bin 0x08008000
     Execute Command    sysbus LoadBinary @${BUILD}/blank-16k.bin 0x0800C000
     Execute Command    sysbus LoadBinary @${BUILD}/blank-64k.bin 0x08010000
-    Execute Command    sysbus LoadBinary @${BUILD}/blank-64k.bin 0x08020000
-    Execute Command    sysbus LoadBinary @${BUILD}/blank-64k.bin 0x08030000
+    Execute Command    sysbus LoadBinary @${BUILD}/blank-128k.bin 0x08020000
+    Execute Command    sysbus LoadBinary @${BUILD}/blank-128k.bin 0x08040000
+    Execute Command    sysbus LoadBinary @${BUILD}/blank-128k.bin 0x08060000
+    Execute Command    sysbus LoadBinary @${BUILD}/blank-128k.bin 0x08080000
     Execute Command    macro reset "sysbus LoadELF @${BUILD}/bootloader.elf"
     Execute Command    runMacro $reset
     Create Terminal Tester    sysbus.uart4    timeout=3    defaultPauseEmulation=true
@@ -57,6 +59,30 @@ Run Signer Lab
     Log    ${result.stderr}
     Should Be Equal As Integers    ${result.rc}    0    ${result.stderr}
     RETURN    ${result}
+
+Sign For Slot B
+    [Arguments]    ${binary}    ${version}    ${out}
+    Run Signer Lab    firmware    sign    ${binary}    --slot    b
+    ...    --key    %{FIRMWARE_SIGNING_KEY=${BUILD}/dev-firmware-signing.key}
+    ...    --version    ${version}    --out    ${out}
+
+Load Slot B
+    [Arguments]    ${image}
+    Execute Command    sysbus LoadBinary @${image} 0x08040000
+
+Load Boot State
+    [Arguments]    @{records}
+    ${image}=    Set Variable    ${WORK}/state-${TEST NAME.replace(" ", "-")}.bin
+    ${result}=    Run Process    %{SIGNER_HOST_PYTHON=python3}
+    ...    ${CURDIR}/make_boot_state.py    ${image}    @{records}
+    Should Be Equal As Integers    ${result.rc}    0    ${result.stderr}
+    Execute Command    sysbus LoadBinary @${image} 0x08060000
+
+Application Should Report
+    [Arguments]    ${info}
+    Wait For Line On Uart    ^Signer firmware started$    treatAsRegex=true
+    Write Line To Uart    FWINFO    waitForEcho=false
+    Wait For Line On Uart    ^FWINFO ${info}$    treatAsRegex=true
 
 Flip Byte
     [Arguments]    ${address}
@@ -136,3 +162,87 @@ Correctly Signed Image With Bad Vectors Should Be Refused
     Create Board
     Load Slot A    ${WORK}/bad-vectors-slot.bin
     Boot Should Stop With    BAD_VECTORS
+
+First Boot Should Raise The Minimum Version To The Running Image
+    Create Board
+    Load Slot A
+    Start Emulation
+    Wait For Line On Uart    ^INFO FIRMWARE slot=A version=1$    treatAsRegex=true
+    Application Should Report    slot=A version=1 min=1 pending=none
+
+Pending Slot Should Be Tried Once And Confirmed
+    Sign For Slot B    ${BUILD}/signer-b.bin    2    ${WORK}/b-v2.bin
+    Create Board
+    Load Slot A
+    Load Slot B    ${WORK}/b-v2.bin
+    Load Boot State    1,A,B,0,1
+    Start Emulation
+    Wait For Line On Uart    ^BOOT TRY B$    treatAsRegex=true
+    Wait For Line On Uart    ^BOOT SLOT B OK version=2$    treatAsRegex=true
+    Wait For Line On Uart    ^INFO FIRMWARE slot=B version=2$    treatAsRegex=true
+    Wait For Line On Uart    ^INFO FIRMWARE_CONFIRMED$    treatAsRegex=true
+    Application Should Report    slot=B version=2 min=2 pending=none
+    # Confirmed: the next boot goes straight to B.
+    Execute Command    machine Reset
+    Start Emulation
+    Wait For Line On Uart    ^BOOT SLOT B OK version=2$    treatAsRegex=true
+    Application Should Report    slot=B version=2 min=2 pending=none
+
+Unconfirmed Trial Should Roll Back After The Watchdog Reset
+    Sign For Slot B    ${BUILD}/test-hang-b.bin    2    ${WORK}/hang-v2.bin
+    Create Board
+    Load Slot A
+    Load Slot B    ${WORK}/hang-v2.bin
+    Load Boot State    1,A,B,0,1
+    Start Emulation
+    Wait For Line On Uart    ^BOOT SLOT B OK version=2$    treatAsRegex=true
+    Wait For Line On Uart    ^INFO TEST_HANG$    treatAsRegex=true
+    # The bootloader started the watchdog; the hung image never feeds it.
+    Wait For Line On Uart    ^BOOT ROLLBACK B$    timeout=8    treatAsRegex=true
+    Wait For Line On Uart    ^BOOT SLOT A OK version=1$    treatAsRegex=true
+    Application Should Report    slot=A version=1 min=1 pending=none
+
+Invalid Pending Image Should Be Dropped
+    Create Board
+    Load Slot A
+    Load Slot B    ${BUILD}/signer-slot-a.bin
+    Load Boot State    1,A,B,0,1
+    Start Emulation
+    Wait For Line On Uart    ^BOOT TRY B$    treatAsRegex=true
+    # An image linked for slot A does not fit slot B's address range.
+    Wait For Line On Uart    ^BOOT SLOT B BAD_VECTORS$    treatAsRegex=true
+    Wait For Line On Uart    ^BOOT SLOT A OK version=1$    treatAsRegex=true
+    Application Should Report    slot=A version=1 min=1 pending=none
+
+Image Below The Minimum Version Should Not Boot
+    Sign For Slot B    ${BUILD}/signer-b.bin    2    ${WORK}/b-v2.bin
+    Create Board
+    Load Slot A
+    Load Slot B    ${WORK}/b-v2.bin
+    Load Boot State    1,A,none,0,2
+    Start Emulation
+    Wait For Line On Uart    ^BOOT SLOT A TOO_OLD version=1$    treatAsRegex=true
+    Wait For Line On Uart    ^BOOT SLOT B OK version=2$    treatAsRegex=true
+    Wait For Line On Uart    ^BOOT FALLBACK B$    treatAsRegex=true
+    Application Should Report    slot=B version=2 min=2 pending=none
+
+Corrupt Active Slot Should Fall Back To The Other Slot
+    Create Board
+    Load Slot A
+    Load Slot B    ${BUILD}/signer-slot-b.bin
+    Flip Byte    0x08020600
+    Start Emulation
+    Wait For Line On Uart    ^BOOT SLOT A BAD_SIGNATURE$    treatAsRegex=true
+    Wait For Line On Uart    ^BOOT SLOT B OK version=1$    treatAsRegex=true
+    Wait For Line On Uart    ^BOOT FALLBACK B$    treatAsRegex=true
+    Application Should Report    slot=B version=1 min=1 pending=none
+
+Torn Boot State Record Should Be Ignored
+    Create Board
+    Load Slot A
+    Load Slot B    ${BUILD}/signer-slot-b.bin
+    # Newest record is torn (it claims active B); the valid one says A.
+    Load Boot State    1,A,none,0,1    torn
+    Start Emulation
+    Wait For Line On Uart    ^BOOT SLOT A OK version=1$    treatAsRegex=true
+    Application Should Report    slot=A version=1 min=1 pending=none

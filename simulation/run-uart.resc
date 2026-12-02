@@ -1,11 +1,16 @@
 mach create "SignerLab"
 
 machine LoadPlatformDescription $ORIGIN/signer.repl
-# Factory-blank data sectors (counter log, key store): the device generates a new key on first boot,
+# Factory-blank sectors 2-8 (counter, key store, slots, boot state):
+# the device generates a new key on first boot,
 # so every new Renode session is a new device (enrol it again).
 sysbus LoadBinary $ORIGIN/../firmware/build/blank-16k.bin 0x08008000
 sysbus LoadBinary $ORIGIN/../firmware/build/blank-16k.bin 0x0800C000
 sysbus LoadBinary $ORIGIN/../firmware/build/blank-64k.bin 0x08010000
+sysbus LoadBinary $ORIGIN/../firmware/build/blank-128k.bin 0x08020000
+sysbus LoadBinary $ORIGIN/../firmware/build/blank-128k.bin 0x08040000
+sysbus LoadBinary $ORIGIN/../firmware/build/blank-128k.bin 0x08060000
+sysbus LoadBinary $ORIGIN/../firmware/build/blank-128k.bin 0x08080000
 
 # Signed application in slot A (persists like real flash).
 sysbus LoadBinary $ORIGIN/../firmware/build/signer-slot-a.bin 0x08020000

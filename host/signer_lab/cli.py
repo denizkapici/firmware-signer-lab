@@ -8,12 +8,12 @@ import sys
 import time
 from pathlib import Path
 
-from . import firmware_image
+from . import firmware_image, firmware_update
 from .keys import key_id, load_trusted_key, parse_public_key, save_public_key
 from .protocol import Operation, check_response, sha256_file
 from .receipt import load_receipt, save_receipt, verify_receipt
 from .store import ApprovalStore
-from .transport import TransportError, exchange_command, query
+from .transport import Connection, TransportError, exchange_command, query
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -167,17 +167,54 @@ def command_firmware_public_key(args):
 def command_firmware_sign(args):
     private_key = firmware_image.load_private_key(args.key)
     image = firmware_image.build_image(args.application.read_bytes(), args.version, private_key)
-    # Check the result exactly as the bootloader will.
-    info = firmware_image.verify_image(image, firmware_image.public_key_bytes(private_key))
+    # Check the result exactly as the bootloader will, for the target slot.
+    info = firmware_image.verify_image(
+        image, firmware_image.public_key_bytes(private_key),
+        slot_address=firmware_image.SLOT_ADDRESSES[args.slot],
+    )
     args.out.write_bytes(image)
-    print(f"Signed image written: {args.out} (version {info.version}, {info.size} bytes)")
+    print(
+        f"Signed image written: {args.out} "
+        f"(slot {args.slot.upper()}, version {info.version}, {info.size} bytes)"
+    )
     return EXIT_OK
 
 
 def command_firmware_verify(args):
     public_key = load_trusted_key(args.public_key_file)
-    info = firmware_image.verify_image(args.image.read_bytes(), public_key)
-    print(f"VALID firmware version={info.version} size={info.size} entry=0x{info.entry:08x}")
+    info = firmware_image.verify_image(
+        args.image.read_bytes(), public_key,
+        slot_address=firmware_image.SLOT_ADDRESSES[args.slot],
+    )
+    print(
+        f"VALID firmware slot={args.slot.upper()} version={info.version} "
+        f"size={info.size} entry=0x{info.entry:08x}"
+    )
+    return EXIT_OK
+
+
+def command_firmware_info(args):
+    with Connection(args.port) as connection:
+        info = firmware_update.read_info(connection, args.timeout)
+    print(f"slot={info.slot} version={info.version} min={info.min_version} "
+          f"pending={info.pending}")
+    return EXIT_OK
+
+
+def command_firmware_update(args):
+    images = {"A": args.slot_a.read_bytes(), "B": args.slot_b.read_bytes()}
+    public_key = None
+    if args.public_key_file is not None:
+        public_key = parse_public_key(args.public_key_file.read_text(encoding="ascii"))
+    before, after = firmware_update.update(
+        args.port, images, timeout=args.timeout, reboot=not args.no_reboot,
+        public_key=public_key,
+    )
+    if after is None:
+        print("STAGED: the new image starts on the next reset.")
+    else:
+        print(f"UPDATED slot {before.slot} v{before.version} -> "
+              f"slot {after.slot} v{after.version} (minimum now {after.min_version})")
     return EXIT_OK
 
 
@@ -266,13 +303,37 @@ def build_parser():
     sign.add_argument("application", type=Path, help="raw application binary (.bin)")
     sign.add_argument("--key", type=Path, required=True)
     sign.add_argument("--version", type=firmware_version, required=True)
+    sign.add_argument("--slot", choices=("a", "b"), default="a",
+                      help="slot the binary was linked for (default: a)")
     sign.add_argument("--out", type=Path, required=True)
     sign.set_defaults(handler=command_firmware_sign)
 
     check = firmware_commands.add_parser("verify", help="check a slot image like the bootloader")
     check.add_argument("image", type=Path)
     check.add_argument("--public-key-file", type=Path, required=True)
+    check.add_argument("--slot", choices=("a", "b"), default="a")
     check.set_defaults(handler=command_firmware_verify)
+
+    info = firmware_commands.add_parser("info", help="show running slot and version")
+    info.add_argument("--port", required=True)
+    info.add_argument("--timeout", type=positive_finite, default=10.0)
+    info.set_defaults(handler=command_firmware_info)
+
+    update = firmware_commands.add_parser(
+        "update", help="install a signed image into the inactive slot over UART"
+    )
+    update.add_argument("--port", required=True)
+    update.add_argument("--slot-a", type=Path, required=True,
+                        help="signed image linked for slot A")
+    update.add_argument("--slot-b", type=Path, required=True,
+                        help="signed image linked for slot B")
+    update.add_argument("--public-key-file", type=Path,
+                        help="firmware public key: check the image before sending it")
+    update.add_argument("--timeout", type=positive_finite, default=120.0,
+                        help="seconds to wait for the new firmware to confirm")
+    update.add_argument("--no-reboot", action="store_true",
+                        help="stage the image but do not restart the device")
+    update.set_defaults(handler=command_firmware_update)
 
     return parser
 

@@ -7,6 +7,7 @@
 #include "protocol.h"
 #include "system.h"
 #include "uart.h"
+#include "update.h"
 
 int main(void)
 {
@@ -25,6 +26,17 @@ int main(void)
     uart_write("INFO COUNTER ");
     uart_write_u32(counter_value());
     uart_write("\r\n");
+
+#ifdef SIGNER_TEST_HANG_BEFORE_CONFIRM
+    /* Test-only build (firmware/build/test-hang-*.bin): an image that is
+     * correctly signed but never confirms itself. The watchdog started by
+     * the bootloader resets the device, which must then roll back. */
+    uart_write("INFO TEST_HANG\r\n");
+    for (;;) {
+    }
+#endif
+
+    update_init();
     uart_write("Signer firmware started\r\n");
 
     for (;;) {

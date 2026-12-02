@@ -24,10 +24,14 @@ Prepare Signer
     Reset Emulation
     Execute Command    mach create "SignerLab"
     Execute Command    machine LoadPlatformDescription @${CURDIR}/../simulation/signer.repl
-    # Emulate a factory-blank chip: data sectors 2, 3 and 4 read 0xFF.
+    # Emulate a factory-blank chip: sectors 2-8 read 0xFF.
     Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-16k.bin 0x08008000
     Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-16k.bin 0x0800C000
     Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-64k.bin 0x08010000
+    Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-128k.bin 0x08020000
+    Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-128k.bin 0x08040000
+    Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-128k.bin 0x08060000
+    Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-128k.bin 0x08080000
     # Signed application in slot A, written once like a real flash image.
     Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/signer-slot-a.bin 0x08020000
     # On every reset the bootloader starts and verifies slot A.
@@ -354,3 +358,47 @@ Torn Counter Entry Should Be Ignored And Skipped
     # Written after the torn slot, never on top of it.
     Flash Word Should Be    0x08008010    0x7FFFFFFF
     Flash Word Should Be    0x08008018    3
+
+Firmware Update Commands Should Validate Their Input
+    Send Command And Expect    FWINFO    FWINFO slot=A version=1 min=1 pending=none
+    Send Command And Expect    FWDATA 0 00000000    ERR NO_TRANSFER
+    Send Command And Expect    FWEND    ERR NO_TRANSFER
+    Send Command And Expect    FWBEGIN 6    ERR INVALID_SIZE
+    Send Command And Expect    FWBEGIN 512    ERR INVALID_SIZE
+    Send Command And Expect    FWBEGIN 131076    ERR INVALID_SIZE
+    Send Command And Expect    FWBEGIN 0600    ERR INVALID_SIZE
+    Send Command And Expect    FWBEGIN 1024    FWREADY slot=B
+    Send Command And Expect    FWDATA 4 00000000    ERR BAD_OFFSET
+    Send Command And Expect    FWDATA 0 000000    ERR BAD_DATA
+    Send Command And Expect    FWDATA 0 0000000g    ERR BAD_DATA
+    Send Command And Expect    FWDATA 0 00000000    FWOK 4
+    Send Command And Expect    FWEND    ERR INCOMPLETE
+    # No approvals while a transfer is open.
+    Send Command And Expect    REQUEST3 ${FIELDS_A}    ERR BUSY
+    Send Command And Expect    FWABORT    FWABORTED
+    Send Command And Expect    REQUEST3 ${FIELDS_A}    PENDING3 ${FIELDS_A}
+    Send Command And Expect    FWBEGIN 1024    ERR BUSY
+    Send Command And Expect    REBOOT    ERR BUSY
+    Send Command And Expect    CANCEL    CANCELLED3 ${FIELDS_A}
+
+Garbage Image Should Not Be Staged
+    Send Command And Expect    FWBEGIN 1024    FWREADY slot=B
+    FOR    ${offset}    IN RANGE    0    1024    96
+        ${length}=    Evaluate    min(96, 1024 - ${offset})
+        ${data}=    Evaluate    "ab" * ${length}
+        ${next}=    Evaluate    ${offset} + ${length}
+        Send Command And Expect    FWDATA ${offset} ${data}    FWOK ${next}
+    END
+    Send Command And Expect    FWEND    ERR IMAGE BAD_HEADER
+    Send Command And Expect    FWINFO    FWINFO slot=A version=1 min=1 pending=none
+
+Reset During An Update Should Keep The Running Firmware
+    Send Command And Expect    FWBEGIN 26656    FWREADY slot=B
+    Send Command And Expect    FWDATA 0 5346574901000000    FWOK 8
+    # Power loss in the middle of the transfer.
+    Execute Command    machine Reset
+    Start Emulation
+    Wait For Line On Uart    ^BOOT SLOT A OK version=1$    treatAsRegex=true
+    Wait For Line On Uart    ^Signer firmware started$    treatAsRegex=true
+    Send Command And Expect    FWINFO    FWINFO slot=A version=1 min=1 pending=none
+    Send Command And Expect    FWEND    ERR NO_TRANSFER

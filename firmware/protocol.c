@@ -5,6 +5,7 @@
 #include "gpio.h"
 #include "keystore.h"
 #include "uart.h"
+#include "update.h"
 
 enum line_error {
     LINE_OK = 0,
@@ -60,9 +61,13 @@ static void write_public_key(void)
 
 static void handle_command(const char *command, uint32_t now)
 {
+    if (update_handle_command(command)) {
+        return;
+    }
+
     if (text_equal(command, "REQUEST3") ||
         text_starts_with(command, "REQUEST3 ")) {
-        if (approval_is_pending()) {
+        if (approval_is_pending() || update_in_progress()) {
             uart_write("ERR BUSY\r\n");
         } else if (!keystore_ready()) {
             uart_write("ERR NO_KEY\r\n");

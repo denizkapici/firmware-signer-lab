@@ -29,6 +29,13 @@ void UART4_IRQHandler(void)
         rx_overflow = 1u;
     }
 
+    /* A break or a glitch on the line (typical at power-up or when an
+     * adapter is plugged in) arrives as a byte with a framing, noise or
+     * parity error: drop it instead of handing garbage to the parser. */
+    if ((status & (USART_SR_FE | USART_SR_NE | USART_SR_PE)) != 0u) {
+        return;
+    }
+
     uint32_t head = rx_head;
     uint32_t next = (head + 1u) & RX_BUFFER_MASK;
 
@@ -62,6 +69,13 @@ void uart_init(void)
     UART4_CR1 = 0u;
     /* 16 MHz / 115200 = 138.9 -> 0x8B (0.08 % error). */
     UART4_BRR = 0x008Bu;
+    UART4_CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE;
+
+    /* Discard anything latched before we were ready (for example a byte
+     * that arrived while the bootloader ran with the receiver off). */
+    (void)UART4_SR;
+    (void)UART4_DR;
+
     UART4_CR1 = USART_CR1_UE | USART_CR1_TE | USART_CR1_RE | USART_CR1_RXNEIE;
 
     NVIC_ISER(UART4_IRQn / 32u) = 1u << (UART4_IRQn % 32u);
