@@ -64,13 +64,23 @@ Renode and CI. Threat numbers refer to [threat-model.md](threat-model.md).
   prefixed to the next command; the application now discards it and drops
   bytes with framing/noise errors.
 
-## 3. Standard signature format and release gate (T11)
+## 3. Signed releases and release gate — done (v0.7) (T10a, T11)
 
-- Emit signatures that standard tools can verify (minisign is Ed25519
-  based), while keeping domain separation from `SIGNER-LAB-V3` messages.
-- A release workflow: on a version tag, build, request approval, and
-  publish the artifact only together with a valid approval.
-- Optional SLSA / in-toto provenance statement signed by the device.
+- One release key (GitHub environment secret); the firmware image key and
+  a separate minisign key are derived from it. Public keys are committed
+  in `keys/`; the release stops if the secret does not match them.
+- minisign-compatible signatures (prehashed Ed25519) for every release
+  file and `SHA256SUMS`, written by the host tool and checked both with it
+  and with the upstream `minisign` binary (pinned by SHA-256).
+  `signer-lab release keys | sign | verify`.
+- Release workflow on `vX.Y.Z` tags: full CI as a reusable workflow, then
+  a job gated by the `release` environment (required reviewer) that
+  checks the tag is on `main`, builds with the tag-derived image version,
+  verifies, attests SLSA build provenance and publishes the GitHub
+  Release. CI dry-runs the same script with a throwaway key.
+- Changed from the plan: the gate is a GitHub reviewer, not the device
+  button, because hosted runners cannot reach the board. A device-approved
+  release (self-hosted runner with the board) moves to step 4.
 
 ## 4. Later
 
@@ -79,5 +89,7 @@ Renode and CI. Threat numbers refer to [threat-model.md](threat-model.md).
 - Signing service with policy (which project may request which target)
   and a hash-chained audit log.
 - Fuzzing the firmware command parser with libFuzzer (T9).
+- Device-approved releases: a self-hosted runner with the board attached
+  asks for a button press before the release is published.
 - Board revision B: USB device, reverse-polarity and ESD protection,
   mounting holes, test points, USB-UART bridge.

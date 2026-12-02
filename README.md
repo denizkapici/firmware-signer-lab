@@ -7,11 +7,13 @@ firmware that signs a release only after a physical button press, and a
 host client that turns that signature into a single-use deployment
 approval. Developed and tested entirely in simulation (Renode) and CI.
 
-> **Status: lab project (v0.6).** The device generates its own Ed25519 key
+> **Status: lab project (v0.7).** The device generates its own Ed25519 key
 > on first boot from the hardware RNG and only ever reveals the public
 > key. Every signature carries a monotonic counter stored in flash. A
 > secure bootloader starts only firmware signed with the release key, and
-> updates over the UART go to an A/B slot with automatic rollback. The key lives in ordinary MCU flash, so protect a real board with
+> updates over the UART go to an A/B slot with automatic rollback. Releases
+> are signed (minisign-compatible) after a reviewer approves them, with
+> build provenance. The device key lives in ordinary MCU flash, so protect a real board with
 > read-out protection; see [key management](docs/key-management.md), the
 > [threat model](docs/threat-model.md) and the [roadmap](docs/roadmap.md).
 
@@ -50,8 +52,8 @@ receipt can be verified offline later.
 | [`firmware/`](firmware/) | C11 and Thumb-2 assembly, no HAL or libc. Secure bootloader ([`firmware/boot/`](firmware/boot/)) with A/B slots, trial boot, rollback and anti-rollback. Application: startup and full vector table, interrupt-driven UART with ring buffer, approval state machine, hardware RNG and flash drivers, on-device key generation and key store, wear-levelled monotonic counter in flash, fault reporting, watchdog, Ed25519 via vendored [Monocypher](https://monocypher.org) 4.0.3. |
 | [`simulation/`](simulation/) | Renode platform matching the board's pins (UART4, PA0 button, PD12 LED). |
 | [`host/signer_lab/`](host/signer_lab/) | Python client: V3 protocol, PTY/serial transport, receipts, SQLite single-use store with per-device counter tracking, CLI. |
-| [`tests/`](tests/) | 108 Python unit tests (including the bootloader's C verifier built for the host); 55 Robot Framework tests in Renode (secure boot accept/reject paths, A/B update, rollback and downgrade refusal, firmware behaviour, key generation and persistence, counter persistence, rotation and torn writes, end-to-end host ↔ firmware, Ed25519 on Cortex-M4). |
-| [`docs/`](docs/) | [Protocol](docs/protocol.md), [secure boot](docs/secure-boot.md), [key management](docs/key-management.md), [threat model](docs/threat-model.md), [roadmap](docs/roadmap.md). |
+| [`tests/`](tests/) | 133 Python unit tests (including the bootloader's C verifier built for the host); 55 Robot Framework tests in Renode (secure boot accept/reject paths, A/B update, rollback and downgrade refusal, firmware behaviour, key generation and persistence, counter persistence, rotation and torn writes, end-to-end host ↔ firmware, Ed25519 on Cortex-M4). |
+| [`docs/`](docs/) | [Protocol](docs/protocol.md), [secure boot](docs/secure-boot.md), [releases](docs/release.md), [key management](docs/key-management.md), [threat model](docs/threat-model.md), [roadmap](docs/roadmap.md). |
 
 ## Quick start
 
@@ -136,7 +138,13 @@ Every push and pull request runs, on GitHub Actions:
 - all Renode tests, booting through the secure bootloader, including
   tampered-image rejection, enrolment and a real approval over a PTY;
 - offline verification of the receipt produced by that test, with the
-  public key the simulated device generated.
+  public key the simulated device generated;
+- a dry run of the release script with a throwaway key.
+
+Pushing a `vX.Y.Z` tag runs the [release workflow](docs/release.md): the
+full CI, then, after a reviewer approves the `release` environment,
+signing with the release key, minisign signatures, a provenance
+attestation and a GitHub Release.
 
 Actions are pinned to commit SHAs and kept up to date by Dependabot.
 
@@ -149,8 +157,9 @@ Actions are pinned to commit SHAs and kept up to date by Dependabot.
 - Single use and the counter high-water mark are both kept in the host
   database; rolling it back re-opens approvals (threat T7). The device
   counter makes such a rollback visible but does not prevent it.
-- Builds use a development firmware signing key unless a release key is
-  provided (threat T10a; roadmap 3). The bootloader itself is not
+- Local and CI builds use a throwaway development signing key; only the
+  release workflow uses the release key, which is a GitHub secret rather
+  than a hardware-held key (threat T10a). The bootloader itself is not
   write-protected in simulation.
 - The PCB has not been manufactured. Renode runs its own STM32F4 model, so
   the tests validate the firmware, not the copper.

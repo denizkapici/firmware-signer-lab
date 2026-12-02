@@ -236,5 +236,6 @@ Tests:
   option bytes) and enable read-out protection.
 - "Confirmed" means the application initialised; it does not run an
   application-level self-test beyond that.
-- Builds use a development firmware signing key unless
-  `FIRMWARE_SIGNING_KEY` is set (roadmap 3: release key in CI).
+- Local and CI builds use a development firmware signing key unless
+  `FIRMWARE_SIGNING_KEY` is set; releases are signed with the release key
+  by the release workflow ([release.md](release.md)).
