@@ -6,6 +6,8 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  # The release workflow runs this whole pipeline before it signs anything.
+  workflow_call:
 
 permissions:
   contents: read
@@ -62,6 +64,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             gcc-arm-none-eabi binutils-arm-none-eabi python3-venv
 
+      - name: Install minisign (pinned upstream release)
+        run: |
+          ./scripts/install-minisign.sh "$RUNNER_TEMP/bin"
+          printf '%s\n' "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
       - name: Test Ed25519 known-answer vector
         run: bash scripts/test-crypto.sh
 
@@ -79,8 +86,8 @@ jobs:
           "$SIGNER_HOST_PYTHON" -m unittest discover -s tests -p 'test_*.py' -v
 
       - name: Build and sign firmware
-        # A fresh development signing key per run; release signing with a
-        # protected key is added together with the release workflow.
+        # A fresh development signing key per run. Releases are signed by
+        # the release workflow with the protected release key.
         run: ./scripts/build-firmware.sh
 
       - name: Report firmware size
@@ -131,3 +138,16 @@ jobs:
             test-results/
           if-no-files-found: warn
           retention-days: 7
+
+      - name: Dry-run the release script with a throwaway key
+        # Same script as a real release (build, sign, checksums, minisign,
+        # verify), but with a key created here and thrown away. Runs after
+        # the upload because it rebuilds firmware/build.
+        run: |
+          DRY="$RUNNER_TEMP/release-dry-run"
+          mkdir -p "$DRY"
+          ./scripts/signer-lab firmware keygen --out "$DRY/release.key" >/dev/null
+          ./scripts/signer-lab release keys --key "$DRY/release.key" --out-dir "$DRY/keys"
+          VERSION="$(PYTHONPATH=host "$SIGNER_HOST_PYTHON" -c 'import signer_lab; print(signer_lab.__version__)')"
+          RELEASE_PUBLIC_KEYS="$DRY/keys" FIRMWARE_RELEASE_KEY_FILE="$DRY/release.key" \
+            RELEASE_REQUIRE_MINISIGN=1 ./scripts/make-release.sh "v$VERSION" "$DRY/dist"

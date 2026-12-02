@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import firmware_image, firmware_update
+from . import firmware_image, firmware_update, minisign
 from .keys import key_id, load_trusted_key, parse_public_key, save_public_key
 from .protocol import Operation, check_response, sha256_file
 from .receipt import load_receipt, save_receipt, verify_receipt
@@ -218,6 +218,70 @@ def command_firmware_update(args):
     return EXIT_OK
 
 
+RELEASE_FIRMWARE_KEY = "firmware-release.pub"
+RELEASE_MINISIGN_KEY = "release.minisign.pub"
+
+
+def command_release_keys(args):
+    """Write the public halves of a release key, ready to commit."""
+    private_key = firmware_image.load_private_key(args.key)
+    firmware_key = firmware_image.public_key_bytes(private_key)
+    secret = minisign.derive_secret_key(private_key)
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    (args.out_dir / RELEASE_FIRMWARE_KEY).write_text(firmware_key.hex() + "\n", "ascii")
+    (args.out_dir / RELEASE_MINISIGN_KEY).write_text(
+        minisign.format_public_key(secret.public), "ascii"
+    )
+    print(f"Firmware image key: {firmware_key.hex()}")
+    print(f"minisign key ID:    {secret.public.text()}")
+    print(f"Public keys written to {args.out_dir}")
+    return EXIT_OK
+
+
+def trusted_comment(name, timestamp, release):
+    comment = f"timestamp:{timestamp}\tfile:{name}\thashed"
+    if release is not None:
+        comment += f"\trelease:{release}"
+    return comment
+
+
+def command_release_sign(args):
+    secret = minisign.derive_secret_key(firmware_image.load_private_key(args.key))
+    timestamp = int(time.time()) if args.timestamp is None else args.timestamp
+    for path in args.files:
+        output = path.with_name(path.name + ".minisig")
+        text = minisign.sign(
+            path.read_bytes(), secret, trusted_comment(path.name, timestamp, args.release)
+        )
+        with open(output, "x", encoding="ascii") as stream:
+            stream.write(text)
+        print(f"Signed {path.name} -> {output.name}")
+    print(f"minisign key ID: {secret.public.text()}")
+    return EXIT_OK
+
+
+def command_release_verify(args):
+    public = minisign.load_public_key(args.minisign_key)
+    for path in args.files:
+        signature = path.with_name(path.name + ".minisig").read_text(encoding="ascii")
+        comment = minisign.verify(path.read_bytes(), signature, public)
+        fields = dict(
+            item.split(":", 1) for item in comment.split("\t") if ":" in item
+        )
+        # The trusted comment is signed: it stops a signed file from being
+        # passed off under another name or as part of another release.
+        if fields.get("file") != path.name:
+            raise ValueError(f"{path.name}: signature was made for {fields.get('file')!r}")
+        if args.release is not None and fields.get("release") != args.release:
+            raise ValueError(
+                f"{path.name}: signature is for release {fields.get('release')!r}, "
+                f"not {args.release!r}"
+            )
+        print(f"VERIFIED {path.name} ({comment})")
+    print(f"All signatures valid for minisign key {public.text()}.")
+    return EXIT_OK
+
+
 def firmware_version(text):
     value = int(text)
     if not 0 <= value <= firmware_image.MAX_VERSION:
@@ -334,6 +398,35 @@ def build_parser():
     update.add_argument("--no-reboot", action="store_true",
                         help="stage the image but do not restart the device")
     update.set_defaults(handler=command_firmware_update)
+
+    release = commands.add_parser("release", help="release keys and minisign signatures")
+    release_commands = release.add_subparsers(dest="release_command", required=True)
+
+    release_keys = release_commands.add_parser(
+        "keys", help="export the public keys of a release key"
+    )
+    release_keys.add_argument("--key", type=Path, required=True, help="release key (hex seed)")
+    release_keys.add_argument("--out-dir", type=Path, required=True)
+    release_keys.set_defaults(handler=command_release_keys)
+
+    release_sign = release_commands.add_parser(
+        "sign", help="write a minisign signature (<file>.minisig) for each file"
+    )
+    release_sign.add_argument("files", type=Path, nargs="+")
+    release_sign.add_argument("--key", type=Path, required=True, help="release key (hex seed)")
+    release_sign.add_argument("--release", help="release tag recorded in the trusted comment")
+    release_sign.add_argument("--timestamp", type=int,
+                              help="timestamp for the trusted comment (default: now)")
+    release_sign.set_defaults(handler=command_release_sign)
+
+    release_verify = release_commands.add_parser(
+        "verify", help="check minisign signatures (<file>.minisig)"
+    )
+    release_verify.add_argument("files", type=Path, nargs="+")
+    release_verify.add_argument("--minisign-key", type=Path, required=True,
+                                help="minisign public key file")
+    release_verify.add_argument("--release", help="require this release tag")
+    release_verify.set_defaults(handler=command_release_verify)
 
     return parser
 
