@@ -21,8 +21,18 @@ ${KEYSTORE}       0x0800C000
 
 *** Keywords ***
 Prepare Signer
+    Create Signer Machine
+    Start Signer    ^INFO DISPLAY SSD1306$
+
+Prepare Signer Without Display
+    Create Signer Machine
+    Execute Command    sysbus.i2c1 Unregister sysbus.i2c1.oled
+    Start Signer    ^WARN NO_DISPLAY$
+
+Create Signer Machine
     Reset Emulation
     Execute Command    mach create "SignerLab"
+    Execute Command    include @${CURDIR}/../simulation/SSD1306.cs
     Execute Command    machine LoadPlatformDescription @${CURDIR}/../simulation/signer.repl
     # Emulate a factory-blank chip: sectors 2-8 read 0xFF.
     Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-16k.bin 0x08008000
@@ -37,11 +47,15 @@ Prepare Signer
     # On every reset the bootloader starts and verifies slot A.
     Execute Command    macro reset "sysbus LoadELF @${CURDIR}/../firmware/build/bootloader.elf"
     Execute Command    runMacro $reset
+
+Start Signer
+    [Arguments]    ${display_line}
     Create Terminal Tester    sysbus.uart4    timeout=3    defaultPauseEmulation=true
     Start Emulation
     Wait For Line On Uart    ^BOOT SLOT A OK version=1$    treatAsRegex=true
     Wait For Line On Uart    ^INFO KEY_GENERATED$    treatAsRegex=true
     Wait For Line On Uart    ^INFO COUNTER 0$    treatAsRegex=true
+    Wait For Line On Uart    ${display_line}    treatAsRegex=true
     Wait For Line On Uart    ^Signer firmware started$    treatAsRegex=true
 
 Approve Request
@@ -69,6 +83,21 @@ LED State Should Be
     ${state}=    Execute Command    sysbus.gpioPortD.statusLed State
     ${state}=    Strip String    ${state}
     Should Be Equal As Strings    ${state}    ${expected}
+
+Display Should Show
+    [Arguments]    @{expected}
+    ${frame}=    Execute Command    sysbus.i2c1.oled Frame
+    ${result}=    Run Process    %{SIGNER_HOST_PYTHON=python3}    ${CURDIR}/oled.py
+    ...    expect    ${frame}    @{expected}
+    Should Be Equal As Integers    ${result.rc}    0    ${result.stdout}${result.stderr}
+
+Display Should Show Request
+    [Arguments]    ${request_id}    ${digest}    ${target}
+    ${frame}=    Execute Command    sysbus.i2c1.oled Frame
+    ${result}=    Run Process    %{SIGNER_HOST_PYTHON=python3}    ${CURDIR}/oled.py
+    ...    request    ${frame}    ${request_id}    ${digest}    ${target}
+    ...    env:PYTHONPATH=${CURDIR}/../host
+    Should Be Equal As Integers    ${result.rc}    0    ${result.stdout}${result.stderr}
 
 Press Button After Debounce
     Execute Command    emulation RunFor "0.030"
@@ -402,3 +431,43 @@ Reset During An Update Should Keep The Running Firmware
     Wait For Line On Uart    ^Signer firmware started$    treatAsRegex=true
     Send Command And Expect    FWINFO    FWINFO slot=A version=1 min=1 pending=none
     Send Command And Expect    FWEND    ERR NO_TRANSFER
+
+Display Should Show Ready After Start
+    ${on}=    Execute Command    sysbus.i2c1.oled DisplayOn
+    Should Contain    ${on}    True
+    Display Should Show    SIGNER LAB    ${EMPTY}    READY
+
+Pending Request Should Be Shown Before It Can Be Approved
+    Send Command And Expect    REQUEST3 ${FIELDS_B}    PENDING3 ${FIELDS_B}
+    Display Should Show Request    ${ID_B}    ${DIGEST_B}    production
+    Display Should Show    APPROVE?    TARGET:    PRODUCTION    ${EMPTY}    DIGEST FIRST/LAST:
+    ...    BBBB BBBB BBBB BBBB    BBBB BBBB BBBB BBBB    ID BBBBBBBB
+    Press Button After Debounce
+    Wait For Line On Uart    ^APPROVED3 ${FIELDS_B} 1 ${SIGNATURE}$    treatAsRegex=true
+    Display Should Show    APPROVED    ${EMPTY}    COUNTER 1
+
+Long Target Should Wrap On The Display
+    ${target}=    Set Variable    abcdefghijklmnopqrstuvwxyz_01-23
+    ${digest}=    Set Variable    0123456789abcdef00000000000000000000000000000000fedcba9876543210
+    ${fields}=    Set Variable    ${ID_A} ${digest} ${target} 1800000000
+    Send Command And Expect    REQUEST3 ${fields}    PENDING3 ${fields}
+    Display Should Show Request    ${ID_A}    ${digest}    ${target}
+    Display Should Show    APPROVE?    TARGET:    ABCDEFGHIJKLMNOPQRSTU    VWXYZ_01-23
+    ...    DIGEST FIRST/LAST:    0123 4567 89AB CDEF    FEDC BA98 7654 3210    ID AAAAAAAA
+
+Cancelled And Timed Out Requests Should Be Shown
+    Send Command And Expect    REQUEST3 ${FIELDS_A}    PENDING3 ${FIELDS_A}
+    Send Command And Expect    CANCEL    CANCELLED3 ${FIELDS_A}
+    Display Should Show    CANCELLED
+    Send Command And Expect    REQUEST3 ${FIELDS_B}    PENDING3 ${FIELDS_B}
+    Wait For Line On Uart    ^TIMEOUT3 ${FIELDS_B}$    treatAsRegex=true    timeout=8
+    Display Should Show    TIMED OUT
+
+Rejected Request Should Not Change The Display
+    Send Command And Expect    REQUEST3 ${ID_A} ${DIGEST_A} BAD 1800000000    ERR INVALID_REQUEST
+    Display Should Show    SIGNER LAB    ${EMPTY}    READY
+
+Device Without Display Should Warn And Still Approve
+    [Setup]    Prepare Signer Without Display
+    ${counter}=    Approve Request    ${FIELDS_A}
+    Should Be Equal As Integers    ${counter}    1

@@ -95,8 +95,33 @@ approved".
 | `COUNTER` | `COUNTER <n>`: last counter value used (0 before the first approval) |
 | `REQUEST3` without a valid key | `ERR NO_KEY` |
 | malformed `REQUEST3` | `ERR INVALID_REQUEST` |
+| `REQUEST3` when a display is fitted but cannot show it | `ERR DISPLAY_FAILURE` (nothing becomes pending) |
 | approval when the counter cannot be stored | `ERR COUNTER_FAILURE` (nothing is signed) |
 | anything else | `ERR UNKNOWN_COMMAND` |
+
+## Approval display
+
+A device with the I2C display (SSD1306, 128×64) shows a pending request
+until it is approved, cancelled or times out, so the person pressing the
+button can see what is being signed:
+
+```
+APPROVE?
+TARGET:
+PRODUCTION                 target in upper case, wrapped after 21 characters
+
+DIGEST FIRST/LAST:
+0123 4567 89AB CDEF        first 16 hex digits of the digest
+0123 4567 89AB CDEF        last 16 hex digits
+ID 01234567                first 8 hex digits of the request ID
+```
+
+`signer-lab approve` prints the same lines before it sends the request
+(`signer_lab.protocol.display_lines`). Approve only if they match. The
+request is drawn before it becomes pending: if a fitted display cannot
+show it, the device answers `ERR DISPLAY_FAILURE` instead of `PENDING3`.
+After the request the display shows `APPROVED` with the counter,
+`CANCELLED`, `TIMED OUT` or `NOT SIGNED` with the error.
 
 Parser errors: `ERR COMMAND_TOO_LONG`, `ERR INVALID_CHARACTER`,
 `ERR RX_OVERFLOW`.
@@ -115,6 +140,7 @@ These can appear at any time and are not answers to a command:
 | `Signer firmware started` | Boot finished. |
 | `INFO KEY_GENERATED` / `INFO KEY_LOADED` | Key store state at boot. |
 | `INFO COUNTER <n>` | Counter value found in flash at boot. |
+| `INFO DISPLAY SSD1306` / `WARN NO_DISPLAY` | Approval display found, or none (approvals then work without showing what is approved, threat T5). |
 | `WARN KEY_CORRUPT`, `WARN RNG_FAILURE`, `WARN FLASH_WRITE_FAILED`, `WARN KEY_GENERATION_FAILED` | No usable key; signing is refused. |
 | `WARN WATCHDOG_RESET` | The previous run ended in a watchdog reset (real hardware; Renode does not model the reset flags). |
 | `FAULT pc=… lr=… cfsr=… hfsr=… bfar=…` | A CPU fault occurred. The LED blinks rapidly and the watchdog resets the device about 4 s later. |

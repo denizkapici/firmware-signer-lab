@@ -48,7 +48,7 @@ sources_for() {
         fuzz_protocol)
             echo fuzz/wrap_protocol.c fuzz/wrap_approval.c fuzz/wrap_update.c \
                 fuzz/wrap_bootstate.c fuzz/wrap_counter.c fuzz/wrap_keystore.c \
-                firmware/signer_crypto.c ;;
+                firmware/signer_crypto.c firmware/display.c ;;
         fuzz_image)
             echo ;;
         fuzz_flash_logs)

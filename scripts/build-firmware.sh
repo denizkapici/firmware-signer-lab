@@ -99,6 +99,10 @@ APP_SOURCES=(
     firmware/uart.c
     firmware/protocol.c
     firmware/approval.c
+    firmware/display.c
+    firmware/ssd1306.c
+    firmware/i2c.c
+    firmware/font5x7.c
     firmware/fault.c
     firmware/rng.c
     firmware/flash.c

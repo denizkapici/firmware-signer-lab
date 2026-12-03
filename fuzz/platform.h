@@ -85,6 +85,14 @@ void fuzz_reset_bootstate(void);
 void fuzz_reset_counter(void);
 void fuzz_reset_keystore(void);
 
+/* --- display ---------------------------------------------------------- */
+
+/* The display output layer (display_hardware_* in display.h). */
+extern int fuzz_display_present;   /* input: a display answers at init */
+extern int fuzz_display_fail;      /* input: drawing fails */
+extern int fuzz_display_frames;    /* output: frames drawn */
+extern char fuzz_display_shown[8][22]; /* output: last frame */
+
 /* --- signed images ------------------------------------------------------- */
 
 /* Fixed Ed25519 key used for firmware images in the fuzz build (seed

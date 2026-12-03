@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import firmware_image, firmware_update, minisign
 from .keys import key_id, load_trusted_key, parse_public_key, save_public_key
-from .protocol import Operation, check_response, sha256_file
+from .protocol import Operation, check_response, display_lines, sha256_file
 from .receipt import load_receipt, save_receipt, verify_receipt
 from .store import ApprovalStore
 from .transport import Connection, TransportError, exchange_command, query
@@ -82,6 +82,13 @@ def command_approve(args):
     def classify(line):
         status = check_response(line, operation, key).status
         return "PENDING" if status == "PENDING3" else status
+
+    # A device with a display shows these lines while it waits for the
+    # button (threat T5): approve only if they match.
+    print("Press the button only if the device display shows:", flush=True)
+    for text in display_lines(operation.request_id, operation.digest, operation.target):
+        if text:
+            print(f"  {text}", flush=True)
 
     line = exchange_command(args.port, operation.request_line(), args.timeout, classify)
     response = check_response(line, operation, key)
