@@ -1,9 +1,8 @@
 #include "approval.h"
 
-#include "counter.h"
 #include "display.h"
 #include "gpio.h"
-#include "keystore.h"
+#include "secure_element.h"
 #include "signer_crypto.h"
 #include "system.h"
 #include "uart.h"
@@ -120,28 +119,17 @@ static void approve(void)
     static const char hex[] = "0123456789abcdef";
     uint8_t signature[SIGNER_SIGNATURE_LENGTH];
     char encoded[2u * SIGNER_SIGNATURE_LENGTH + 1u];
-    uint32_t counter;
+    uint32_t counter = 0u;
+    const char *error;
 
-    if (!keystore_ready()) {
-        abandon("NO_KEY");
-        return;
-    }
-
-    /* Store the new counter value before signing: after a reset the
-     * device may skip a number, but it can never sign one twice. */
-    if (!counter_next(&counter)) {
-        abandon("COUNTER_FAILURE");
-        return;
-    }
-
-    /* Signing takes a noticeable time on a 16 MHz core. */
+    /* The secure element stores the next counter value, signs, and the
+     * signature is checked here before it is sent (secure_element.h). */
     watchdog_kick();
-
-    if (!signer_sign_approval(signature, keystore_seed(), request.request_id,
-                              request.digest, request.target,
-                              request.expires_at, counter)) {
-        /* Fields were validated on entry, so this indicates a bug. */
-        abandon("SIGNING_FAILED");
+    error = se_sign(request.request_id, request.digest, request.target,
+                    request.expires_at, &counter, signature);
+    watchdog_kick();
+    if (error != 0) {
+        abandon(error);
         return;
     }
 

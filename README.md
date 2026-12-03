@@ -7,14 +7,17 @@ firmware that signs a release only after a physical button press, and a
 host client that turns that signature into a single-use deployment
 approval. Developed and tested entirely in simulation (Renode) and CI.
 
-> **Status: lab project (v0.9).** The device generates its own Ed25519 key
-> on first boot from the hardware RNG and only ever reveals the public
-> key. Every signature carries a monotonic counter stored in flash. A
+> **Status: lab project (v0.10).** A secure element (a second MCU)
+> generates the device's Ed25519 key on first boot from the hardware RNG,
+> keeps it and only ever reveals the public key; the signer MCU that talks
+> to the host never holds it. Every signature carries a monotonic counter
+> stored in the secure element's flash. A
 > secure bootloader starts only firmware signed with the release key, and
 > updates over the UART go to an A/B slot with automatic rollback. Releases
 > are signed (minisign-compatible) after a reviewer approves them, with
-> build provenance. The device key lives in ordinary MCU flash, so protect a real board with
-> read-out protection; see [key management](docs/key-management.md), the
+> build provenance. In simulation the secure element is an ordinary STM32,
+> so protect a real board with read-out protection; see
+> [secure element](docs/secure-element.md), [key management](docs/key-management.md), the
 > [threat model](docs/threat-model.md) and the [roadmap](docs/roadmap.md).
 
 ## How it works
@@ -49,12 +52,12 @@ receipt can be verified offline later.
 | Part | Contents |
 | --- | --- |
 | [`hardware/`](hardware/) | KiCad 10 project: STM32F407VGT6 (LQFP-100), AP2112K-3.3 regulator, SWD, UART header, reset and approve buttons, status LED. 2-layer, 60 × 50 mm, ERC/DRC clean. |
-| [`firmware/`](firmware/) | C11 and Thumb-2 assembly, no HAL or libc. Secure bootloader ([`firmware/boot/`](firmware/boot/)) with A/B slots, trial boot, rollback and anti-rollback. Application: startup and full vector table, interrupt-driven UART with ring buffer, approval state machine, hardware RNG and flash drivers, on-device key generation and key store, wear-levelled monotonic counter in flash, approval display (SSD1306 OLED over I2C), fault reporting, watchdog, Ed25519 via vendored [Monocypher](https://monocypher.org) 4.0.3. |
-| [`simulation/`](simulation/) | Renode platform matching the board's pins (UART4, PA0 button, PD12 LED, I2C1 display), with a C# model of the SSD1306 display ([`SSD1306.cs`](simulation/SSD1306.cs)). |
+| [`firmware/`](firmware/) | C11 and Thumb-2 assembly, no HAL or libc. Secure element firmware ([`firmware/se/`](firmware/se/)): key store, counter and signing on a second MCU. Secure bootloader ([`firmware/boot/`](firmware/boot/)) with A/B slots, trial boot, rollback and anti-rollback. Application: startup and full vector table, interrupt-driven UART with ring buffer, approval state machine, hardware RNG and flash drivers, on-device key generation and key store, wear-levelled monotonic counter in flash, approval display (SSD1306 OLED over I2C), fault reporting, watchdog, Ed25519 via vendored [Monocypher](https://monocypher.org) 4.0.3. |
+| [`simulation/`](simulation/) | Renode platform matching the board's pins (UART4, PA0 button, PD12 LED, I2C1 display, USART3 to the secure element, which is a second simulated MCU), with a C# model of the SSD1306 display ([`SSD1306.cs`](simulation/SSD1306.cs)). |
 | [`host/signer_lab/`](host/signer_lab/) | Python client: V3 protocol, PTY/serial transport, receipts, SQLite single-use store with per-device counter tracking, CLI. |
-| [`fuzz/`](fuzz/) | libFuzzer targets with ASan/UBSan for the command handling, the bootloader's image check and the flash logs, on the unchanged firmware sources with simulated flash and fault injection ([fuzzing](docs/fuzzing.md)). |
-| [`tests/`](tests/) | 145 Python unit tests (including the bootloader's C verifier and the display text built for the host); 61 Robot Framework tests in Renode (approval display contents, secure boot accept/reject paths, A/B update, rollback and downgrade refusal, firmware behaviour, key generation and persistence, counter persistence, rotation and torn writes, end-to-end host ↔ firmware, Ed25519 on Cortex-M4). |
-| [`docs/`](docs/) | [Protocol](docs/protocol.md), [secure boot](docs/secure-boot.md), [releases](docs/release.md), [fuzzing](docs/fuzzing.md), [key management](docs/key-management.md), [threat model](docs/threat-model.md), [roadmap](docs/roadmap.md). |
+| [`fuzz/`](fuzz/) | libFuzzer targets with ASan/UBSan for the command handling, the secure element and its client, the bootloader's image check and the flash logs, on the unchanged firmware sources with simulated flash and fault injection ([fuzzing](docs/fuzzing.md)). |
+| [`tests/`](tests/) | 145 Python unit tests (including the bootloader's C verifier and the display text built for the host); 64 Robot Framework tests in Renode, with the signer MCU and the secure element as two machines (approval display contents, secure boot accept/reject paths, A/B update, rollback and downgrade refusal, firmware behaviour, key generation and persistence, counter persistence, rotation and torn writes, end-to-end host ↔ firmware, Ed25519 on Cortex-M4). |
+| [`docs/`](docs/) | [Protocol](docs/protocol.md), [secure boot](docs/secure-boot.md), [secure element](docs/secure-element.md), [releases](docs/release.md), [fuzzing](docs/fuzzing.md), [key management](docs/key-management.md), [threat model](docs/threat-model.md), [roadmap](docs/roadmap.md). |
 
 ## Quick start
 
@@ -156,8 +159,12 @@ Actions are pinned to commit SHAs and kept up to date by Dependabot.
 
 ## Limitations
 
-- The key is in MCU flash; without read-out protection a debugger can
-  read it (threat T1). Enrolment is trust on first use (T2a).
+- The key is in the secure element, not in the signer MCU (v0.10). The
+  simulated secure element is an ordinary STM32 whose flash a debugger
+  can read without read-out protection (threat T1), and it signs whatever
+  the signer MCU asks for after the button press that MCU observes (T6).
+  Neither the secure element nor its link is in the KiCad schematic yet.
+  Enrolment is trust on first use (T2a).
 - The approval display (v0.9) shows the target and 32 of the 64 digest
   digits; the person must compare them with the host's lines. Without a
   display the button only proves presence (threat T5). The display header

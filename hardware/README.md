@@ -22,6 +22,7 @@ KiCad 10 project in [`signer-board/`](signer-board/). Not manufactured yet.
 | UART TX / RX | PC10 / PC11 | `firmware/uart.c` (UART4, AF8) | `sysbus.uart4` |
 | Approve button | PA0 | `firmware/gpio.c` | `gpioPortA.approveButton` |
 | Status LED | PD12 | `firmware/gpio.c` | `gpioPortD.statusLed` |
+| Secure element link TX / RX | PB10 / PB11 | `firmware/se_link.c` (USART3, AF7, 115200) | `sysbus.usart3` ↔ `SecureElement.uart4` (hub `selink`) |
 | Display I2C SCL / SDA | PB6 / PB7 | `firmware/i2c.c`, `firmware/ssd1306.c` (I2C1, AF4, address 0x3C) | `sysbus.i2c1.oled` (`simulation/SSD1306.cs`) |
 
 ### Approval display (not in the schematic yet)
@@ -53,6 +54,9 @@ Commit `exports/` so the board can be reviewed without opening KiCad.
 - No reverse-polarity or ESD protection on the 5 V input.
 - No USB connection; the UART needs an external USB-UART adapter.
 - No mounting holes or test points.
+- No secure element (supported by the firmware since v0.10, see
+  [docs/secure-element.md](../docs/secure-element.md)): add a second MCU
+  or a secure element part on USART3 (PB10/PB11) with its own SWD header.
 - No header for the approval display (supported by the firmware since
   v0.9): add a 4-pin header J4 (GND, 3V3, PB6, PB7), with 4.7 kΩ pull-ups
   on SCL/SDA as an option for modules without them.

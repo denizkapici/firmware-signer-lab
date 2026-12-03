@@ -1,9 +1,8 @@
 #include "protocol.h"
 
 #include "approval.h"
-#include "counter.h"
 #include "gpio.h"
-#include "keystore.h"
+#include "secure_element.h"
 #include "uart.h"
 #include "update.h"
 
@@ -42,12 +41,12 @@ static void write_public_key(void)
     static const char hex[] = "0123456789abcdef";
     char encoded[65];
 
-    if (!keystore_ready()) {
+    if (!se_ready()) {
         uart_write("ERR NO_KEY\r\n");
         return;
     }
 
-    const uint8_t *key = keystore_public_key();
+    const uint8_t *key = se_public_key();
     for (uint32_t i = 0u; i < 32u; ++i) {
         encoded[2u * i] = hex[key[i] >> 4];
         encoded[2u * i + 1u] = hex[key[i] & 15u];
@@ -69,7 +68,7 @@ static void handle_command(const char *command, uint32_t now)
         text_starts_with(command, "REQUEST3 ")) {
         if (approval_is_pending() || update_in_progress()) {
             uart_write("ERR BUSY\r\n");
-        } else if (!keystore_ready()) {
+        } else if (!se_ready()) {
             uart_write("ERR NO_KEY\r\n");
         } else if (text_equal(command, "REQUEST3") ||
                    !approval_start(command + 9, now)) {
@@ -92,7 +91,7 @@ static void handle_command(const char *command, uint32_t now)
 
     if (text_equal(command, "COUNTER")) {
         uart_write("COUNTER ");
-        uart_write_u32(counter_value());
+        uart_write_u32(se_counter());
         uart_write("\r\n");
         return;
     }
@@ -107,7 +106,7 @@ static void handle_command(const char *command, uint32_t now)
         /* The LED shows the pending state while a request is open. */
         if (approval_is_pending()) {
             uart_write("ERR BUSY\r\n");
-        } else if (!keystore_ready()) {
+        } else if (!se_ready()) {
             uart_write("ERR NO_KEY\r\n");
         } else if (text_equal(command, "LED ON")) {
             led_set(1);

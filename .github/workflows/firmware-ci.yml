@@ -42,7 +42,7 @@ jobs:
           cppcheck --enable=warning,style,performance,portability --std=c11 \
             --error-exitcode=1 --inline-suppr \
             --suppress=missingIncludeSystem \
-            -Ifirmware -Ifirmware/boot firmware/*.c firmware/boot/*.c
+            -Ifirmware -Ifirmware/boot -Ifirmware/se firmware/*.c firmware/boot/*.c firmware/se/*.c
 
       - name: ruff (host client, tests, fuzz seeds, scripts)
         run: python3 -m ruff check host tests fuzz scripts

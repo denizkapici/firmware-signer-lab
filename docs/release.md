@@ -13,6 +13,7 @@ For tag `vX.Y.Z` (example: `v0.7.0`):
 | `signer-lab-vX.Y.Z-bootloader.bin` / `.elf` | Bootloader with the release public key compiled in. Flash at `0x08000000`. |
 | `signer-lab-vX.Y.Z-slot-a.bin` | Application image signed for slot A (`0x08020000`). |
 | `signer-lab-vX.Y.Z-slot-b.bin` | The same application linked and signed for slot B (`0x08040000`). |
+| `signer-lab-vX.Y.Z-secure-element.bin` / `.elf` | Secure element firmware ([secure-element.md](secure-element.md)). Flash at `0x08000000` of the secure element MCU. |
 | `signer-lab-vX.Y.Z-firmware-public-key.hex` | Firmware image public key (copy of `keys/firmware-release.pub`). |
 | `signer-lab-vX.Y.Z-release.minisign.pub` | minisign public key (copy of `keys/release.minisign.pub`). |
 | `SHA256SUMS` | SHA-256 of every file above. |

@@ -1,9 +1,13 @@
 /*
  * Fuzz target: the application's UART command handling, end to end.
  *
- * Runs the real protocol.c, approval.c, update.c, counter.c,
- * bootstate.c, keystore.c, signer_crypto.c and image.c on simulated
- * flash. Every input starts from the same freshly booted device.
+ * Runs the real protocol.c, approval.c, update.c, display.c,
+ * secure_element.c, bootstate.c and image.c of the signer MCU, and the
+ * real secure element (se_protocol.c, keystore.c, counter.c,
+ * signer_crypto.c) behind its link, on simulated flash (the secure
+ * element's key and counter sectors are distinct from the signer MCU's
+ * sectors, as on the board). Every input starts from the same freshly
+ * booted device.
  *
  * Input bytes are fed to protocol_feed() one by one, except:
  *   0xFC  the UART reports lost bytes (protocol_mark_overflow)
@@ -11,6 +15,7 @@
  *   0xFE  the approval button changes state
  *   0xFF  6 s pass (longer than the approval timeout)
  *   0xFB  the display starts or stops failing
+ *   0xFA  the secure element link goes down or comes back
  * Every byte also advances time by 1 ms and runs approval_poll().
  *
  * Besides crashes and sanitizer reports, the harness checks:
@@ -23,6 +28,8 @@
  *     and the LED is on while an approval is pending;
  *   - when PENDING3 is sent, the display shows exactly that request
  *     (threat T5); if the display fails, nothing becomes pending;
+ *   - no APPROVED3 while the secure element link is down, and the
+ *     signer MCU reports the secure element's public key;
  *   - FWSTAGED really records the new slot as pending in the boot state;
  *   - flash is only erased or written where the firmware may write
  *     (counter logs, the inactive slot, the boot state log), and no word
@@ -45,6 +52,8 @@
 #include "monocypher-ed25519.h"
 #include "platform.h"
 #include "protocol.h"
+#include "se_protocol.h"
+#include "secure_element.h"
 #include "update.h"
 
 #define WRITABLE_AFTER_BOOT ((1u << COUNTER_A_SECTOR) | (1u << COUNTER_B_SECTOR) | \
@@ -52,6 +61,17 @@
                              (1u << BOOTSTATE_B_SECTOR))
 
 static uint8_t snapshot[FUZZ_FLASH_SIZE];
+static int link_down;
+
+/* The secure element, in process: one request line, one reply line. */
+static int secure_element(const char *request, char *reply, uint32_t reply_size)
+{
+    if (link_down) {
+        return 0;
+    }
+    se_handle(request, reply, reply_size);
+    return 1;
+}
 static uint32_t last_counter;
 static char pending_fields[256];
 static int have_pending_fields;
@@ -68,8 +88,18 @@ static void boot(void)
     fuzz_button = 0;
 
     fuzz_display_fail = 0;
-    keystore_init();
-    counter_init();
+    link_down = 0;
+    fuzz_se_link = secure_element;
+
+    /* Secure element start. */
+    {
+        int generated = *fuzz_flash(KEYSTORE_ADDRESS) == 0xFFu;
+        enum keystore_state state = keystore_init();
+        (void)counter_init();
+        se_protocol_init(state, generated);
+    }
+    /* Signer MCU start. */
+    se_init();
     (void)display_init();
     update_init();
 }
@@ -102,7 +132,8 @@ int LLVMFuzzerInitialize(int *argc, char ***argv)
     /* First boot: the device generates its key and records min_version. */
     fuzz_flash_writable = ~0u & ~3u;
     boot();
-    if (!keystore_ready() || counter_value() != 0u) {
+    if (!keystore_ready() || !se_ready() || counter_value() != 0u ||
+        memcmp(se_public_key(), keystore_public_key(), 32u) != 0) {
         fprintf(stderr, "fuzz_protocol: initial boot failed\n");
         abort();
     }
@@ -164,6 +195,7 @@ static void check_approved(const char *line)
     unsigned long counter = strtoul(counter_text, NULL, 10);
 
     FUZZ_CHECK(have_pending_fields, "APPROVED3 without PENDING3: %s", line);
+    FUZZ_CHECK(!link_down, "APPROVED3 although the secure element is unreachable");
     size_t pending_length = strlen(pending_fields);
     FUZZ_CHECK(strncmp(fields, pending_fields, pending_length) == 0 &&
                fields[pending_length] == ' ' &&
@@ -346,6 +378,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     for (; position < size; ++position) {
         uint8_t byte = data[position];
         switch (byte) {
+        case 0xFA: link_down = !link_down; break;
         case 0xFB: fuzz_display_fail = !fuzz_display_fail; break;
         case 0xFC: protocol_mark_overflow(); break;
         case 0xFD: now += 25u; break;

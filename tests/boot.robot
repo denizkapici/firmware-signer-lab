@@ -1,6 +1,7 @@
 *** Settings ***
 Documentation     Secure bootloader: slot A is started only with a valid signature.
 Resource          ${RENODEKEYWORDS}
+Resource          secure_element.resource
 Library           Process
 Library           OperatingSystem
 Suite Setup       Boot Suite Setup
@@ -25,6 +26,7 @@ Boot Suite Teardown
 Create Board
     [Documentation]    Blank chip with the bootloader; slot A content is up to the test.
     Reset Emulation
+    Create Secure Element
     Execute Command    mach create "SignerLab"
     Execute Command    include @${CURDIR}/../simulation/SSD1306.cs
     Execute Command    machine LoadPlatformDescription @${CURDIR}/../simulation/signer.repl
@@ -37,7 +39,8 @@ Create Board
     Execute Command    sysbus LoadBinary @${BUILD}/blank-128k.bin 0x08080000
     Execute Command    macro reset "sysbus LoadELF @${BUILD}/bootloader.elf"
     Execute Command    runMacro $reset
-    Create Terminal Tester    sysbus.uart4    timeout=3    defaultPauseEmulation=true
+    Connect Secure Element
+    Create Terminal Tester    sysbus.uart4    timeout=3    machine=SignerLab    defaultPauseEmulation=true
 
 Load Slot A
     [Arguments]    ${image}=${BUILD}/signer-slot-a.bin

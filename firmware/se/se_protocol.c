@@ -1,0 +1,177 @@
+#include "se_protocol.h"
+
+#include "counter.h"
+#include "keystore.h"
+#include "signer_crypto.h"
+
+static enum keystore_state key_state = KEYSTORE_FAILED;
+static int key_generated;
+
+void se_protocol_init(enum keystore_state state, int generated)
+{
+    key_state = state;
+    key_generated = generated;
+}
+
+struct output {
+    char *text;
+    uint32_t size;
+    uint32_t length;
+};
+
+static void put(struct output *out, const char *text)
+{
+    while (*text != '\0' && out->length + 1u < out->size) {
+        out->text[out->length++] = *text++;
+    }
+    out->text[out->length] = '\0';
+}
+
+static void put_u32(struct output *out, uint32_t value)
+{
+    char digits[11];
+    uint32_t count = 0u;
+    char text[11];
+    uint32_t length = 0u;
+
+    do {
+        digits[count++] = (char)('0' + value % 10u);
+        value /= 10u;
+    } while (value != 0u);
+    while (count != 0u) {
+        text[length++] = digits[--count];
+    }
+    text[length] = '\0';
+    put(out, text);
+}
+
+static void put_hex(struct output *out, const uint8_t *bytes, uint32_t length)
+{
+    static const char hex[] = "0123456789abcdef";
+    char pair[3];
+
+    pair[2] = '\0';
+    for (uint32_t i = 0u; i < length; ++i) {
+        pair[0] = hex[bytes[i] >> 4];
+        pair[1] = hex[bytes[i] & 15u];
+        put(out, pair);
+    }
+}
+
+/* Splits `line` (modified in place) at single spaces. Returns the number
+ * of fields, or 0 if there is an empty field or more than `max`. */
+static uint32_t split(char *line, char *fields[], uint32_t max)
+{
+    uint32_t count = 0u;
+    char *start = line;
+
+    for (char *c = line;; ++c) {
+        if (*c == ' ' || *c == '\0') {
+            int end = *c == '\0';
+            if (c == start || count == max) {
+                return 0u;
+            }
+            fields[count++] = start;
+            *c = '\0';
+            if (end) {
+                return count;
+            }
+            start = c + 1;
+        }
+    }
+}
+
+static int text_equal(const char *a, const char *b)
+{
+    while (*a != '\0' && *a == *b) {
+        ++a;
+        ++b;
+    }
+    return *a == *b;
+}
+
+static void info(struct output *out)
+{
+    static const char *const names[] = { "FAILED", "LOADED", "CORRUPT", "FAILED" };
+
+    put(out, "SE ");
+    if (key_state == KEYSTORE_READY && key_generated) {
+        put(out, "GENERATED");
+    } else {
+        put(out, names[key_state <= KEYSTORE_FAILED ? key_state : KEYSTORE_FAILED]);
+    }
+    put(out, " ");
+    put_u32(out, counter_value());
+    put(out, " ");
+    if (keystore_ready()) {
+        put_hex(out, keystore_public_key(), 32u);
+    } else {
+        put(out, "-");
+    }
+}
+
+static void sign(struct output *out, char *fields[])
+{
+    uint8_t signature[SIGNER_SIGNATURE_LENGTH];
+    uint32_t counter;
+
+    if (!signer_validate_request(fields[1], fields[2], fields[3], fields[4])) {
+        put(out, "ERR INVALID_REQUEST");
+        return;
+    }
+    if (!keystore_ready()) {
+        put(out, "ERR NO_KEY");
+        return;
+    }
+    /* The counter is stored before signing: a reset can skip a value but
+     * never makes the device sign two messages with the same one. */
+    if (!counter_next(&counter)) {
+        put(out, "ERR COUNTER_FAILURE");
+        return;
+    }
+    if (!signer_sign_approval(signature, keystore_seed(), fields[1], fields[2],
+                              fields[3], fields[4], counter)) {
+        put(out, "ERR SIGNING_FAILED");
+        return;
+    }
+    put(out, "SIG ");
+    put_u32(out, counter);
+    put(out, " ");
+    put_hex(out, signature, SIGNER_SIGNATURE_LENGTH);
+}
+
+void se_handle(const char *line, char *reply, uint32_t reply_size)
+{
+    struct output out = { reply, reply_size, 0u };
+    char copy[SE_LINE_MAX + 1u];
+    char *fields[6];
+    uint32_t length = 0u;
+    uint32_t count;
+
+    if (reply_size == 0u) {
+        return;
+    }
+    reply[0] = '\0';
+    while (line[length] != '\0') {
+        if (length == SE_LINE_MAX) {
+            put(&out, "ERR TOO_LONG");
+            return;
+        }
+        copy[length] = line[length];
+        ++length;
+    }
+    copy[length] = '\0';
+
+    count = split(copy, fields, 6u);
+    if (count == 1u && text_equal(fields[0], "INFO")) {
+        info(&out);
+    } else if (count >= 1u && text_equal(fields[0], "SIGN")) {
+        if (count == 5u) {
+            sign(&out, fields);
+        } else {
+            put(&out, "ERR INVALID_REQUEST");
+        }
+    } else {
+        put(&out, "ERR UNKNOWN_COMMAND");
+    }
+}
