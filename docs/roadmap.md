@@ -82,13 +82,24 @@ Renode and CI. Threat numbers refer to [threat-model.md](threat-model.md).
   button, because hosted runners cannot reach the board. A device-approved
   release (self-hosted runner with the board) moves to step 4.
 
+## 4a. Fuzzing — done (v0.8) (T9)
+
+- libFuzzer with AddressSanitizer and UndefinedBehaviorSanitizer on the
+  unchanged firmware sources, with simulated flash at its real address,
+  fault injection (flash errors, power cuts) and invariant checks.
+- Three targets: the whole UART command handling of a booted device, the
+  bootloader's image check, and the counter / boot state / key store logs.
+- 60 s per target in every CI run, a longer weekly run, committed
+  regression inputs. See [fuzzing.md](fuzzing.md).
+- Found and fixed: a boot state sequence number could be reused after a
+  flash error, letting an older record win at the next boot.
+
 ## 4. Later
 
 - Small I2C OLED showing target and a digest fingerprint (T5).
 - Simulated secure element in Renode (Python peripheral) to hold the key.
 - Signing service with policy (which project may request which target)
   and a hash-chained audit log.
-- Fuzzing the firmware command parser with libFuzzer (T9).
 - Device-approved releases: a self-hosted runner with the board attached
   asks for a button press before the release is published.
 - Board revision B: USB device, reverse-polarity and ESD protection,

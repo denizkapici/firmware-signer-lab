@@ -134,6 +134,12 @@ int bootstate_store(const struct boot_state *state)
 
     uint32_t seq = sequence + 1u;
     uint32_t words[RECORD_WORDS];
+
+    /* Never reuse a sequence number, even if the write below fails: the
+     * flash may report an error after the record was in fact written, and
+     * a later record with the same number would then lose to it at the
+     * next boot (found by fuzz/fuzz_flash_logs.c). */
+    sequence = seq;
     words[0] = seq;
     words[1] = (RECORD_MARK << 24) | ((uint32_t)state->active << 16) |
                ((uint32_t)state->pending << 8) | state->tried;
@@ -160,7 +166,6 @@ int bootstate_store(const struct boot_state *state)
         next_slot = 1u;
     }
 
-    sequence = seq;
     current = *state;
     return 1;
 }

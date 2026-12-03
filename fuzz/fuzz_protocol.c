@@ -1,0 +1,315 @@
+/*
+ * Fuzz target: the application's UART command handling, end to end.
+ *
+ * Runs the real protocol.c, approval.c, update.c, counter.c,
+ * bootstate.c, keystore.c, signer_crypto.c and image.c on simulated
+ * flash. Every input starts from the same freshly booted device.
+ *
+ * Input bytes are fed to protocol_feed() one by one, except:
+ *   0xFC  the UART reports lost bytes (protocol_mark_overflow)
+ *   0xFD  25 ms pass
+ *   0xFE  the approval button changes state
+ *   0xFF  6 s pass (longer than the approval timeout)
+ * Every byte also advances time by 1 ms and runs approval_poll().
+ *
+ * Besides crashes and sanitizer reports, the harness checks:
+ *   - every answer is a complete line of printable ASCII with a known
+ *     first word;
+ *   - APPROVED3 carries a valid Ed25519 signature by the device key over
+ *     exactly the fields that were PENDING3, and a counter that is larger
+ *     than any before and already stored in flash;
+ *   - an approval and an image transfer are never open at the same time,
+ *     and the LED is on while an approval is pending;
+ *   - FWSTAGED really records the new slot as pending in the boot state;
+ *   - flash is only erased or written where the firmware may write
+ *     (counter logs, the inactive slot, the boot state log), and no word
+ *     is programmed twice without an erase.
+ *
+ * FUZZ_VERBOSE=1 prints the device's answers (useful with 'reproduce').
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "approval.h"
+#include "board.h"
+#include "bootstate.h"
+#include "counter.h"
+#include "image.h"
+#include "keystore.h"
+#include "monocypher-ed25519.h"
+#include "platform.h"
+#include "protocol.h"
+#include "update.h"
+
+#define WRITABLE_AFTER_BOOT ((1u << COUNTER_A_SECTOR) | (1u << COUNTER_B_SECTOR) | \
+                             (1u << SLOT_B_SECTOR) | (1u << BOOTSTATE_A_SECTOR) | \
+                             (1u << BOOTSTATE_B_SECTOR))
+
+static uint8_t snapshot[FUZZ_FLASH_SIZE];
+static uint32_t last_counter;
+static char pending_fields[256];
+static int have_pending_fields;
+
+static void boot(void)
+{
+    fuzz_reset_protocol();
+    fuzz_reset_approval();
+    fuzz_reset_update(SLOT_A_ADDRESS);
+    fuzz_reset_bootstate();
+    fuzz_reset_counter();
+    fuzz_reset_keystore();
+    fuzz_led = 0;
+    fuzz_button = 0;
+
+    keystore_init();
+    counter_init();
+    update_init();
+}
+
+/* A small valid application image in slot A, version 1. */
+static void install_slot_a(void)
+{
+    uint8_t *slot = fuzz_flash(SLOT_A_ADDRESS);
+    const uint32_t header[4] = { IMAGE_MAGIC, IMAGE_HEADER_VERSION, 16u, 1u };
+    const uint32_t vectors[4] = {
+        IMAGE_RAM_END, SLOT_A_ADDRESS + IMAGE_HEADER_SIZE + 9u, 0u, 0u
+    };
+
+    memset(slot, 0xFF, IMAGE_HEADER_SIZE + 16u);
+    memcpy(slot, header, sizeof(header));
+    memset(slot + 16u, 0, IMAGE_SIGNED_HEADER - 16u);
+    memcpy(slot + IMAGE_HEADER_SIZE, vectors, sizeof(vectors));
+    if (!fuzz_sign_image(slot, SLOT_SIZE)) {
+        abort();
+    }
+}
+
+int LLVMFuzzerInitialize(int *argc, char ***argv)
+{
+    (void)argc;
+    (void)argv;
+    fuzz_flash_map();
+    install_slot_a();
+
+    /* First boot: the device generates its key and records min_version. */
+    fuzz_flash_writable = ~0u & ~3u;
+    boot();
+    if (!keystore_ready() || counter_value() != 0u) {
+        fprintf(stderr, "fuzz_protocol: initial boot failed\n");
+        abort();
+    }
+    memcpy(snapshot, fuzz_flash(FUZZ_FLASH_BASE), FUZZ_FLASH_SIZE);
+    (void)fuzz_flash_take_dirty();
+    return 0;
+}
+
+static void restore_flash(void)
+{
+    uint32_t dirty = fuzz_flash_take_dirty();
+    for (uint32_t sector = 0u; sector < FUZZ_SECTORS; ++sector) {
+        if ((dirty & (1u << sector)) != 0u) {
+            uint32_t offset = fuzz_sector_address(sector) - FUZZ_FLASH_BASE;
+            memcpy(fuzz_flash(fuzz_sector_address(sector)), snapshot + offset,
+                   fuzz_sector_size(sector));
+        }
+    }
+}
+
+static int is_hex(const char *text, size_t length)
+{
+    for (size_t i = 0u; i < length; ++i) {
+        char c = text[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static uint8_t hex_byte(const char *text)
+{
+    unsigned value;
+    char pair[3] = { text[0], text[1], '\0' };
+    sscanf(pair, "%2x", &value);
+    return (uint8_t)value;
+}
+
+static int starts_with(const char *line, const char *word)
+{
+    size_t length = strlen(word);
+    return strncmp(line, word, length) == 0 &&
+           (line[length] == ' ' || line[length] == '\0');
+}
+
+static void check_approved(const char *line)
+{
+    /* APPROVED3 <id> <digest> <target> <expires> <counter> <signature> */
+    const char *fields = line + strlen("APPROVED3 ");
+    const char *signature = strrchr(line, ' ');
+    FUZZ_CHECK(signature != NULL && strlen(signature + 1) == 128u &&
+               is_hex(signature + 1, 128u), "malformed signature: %s", line);
+
+    const char *counter_text = signature - 1;
+    while (counter_text > fields && counter_text[-1] != ' ') {
+        --counter_text;
+    }
+    unsigned long counter = strtoul(counter_text, NULL, 10);
+
+    FUZZ_CHECK(have_pending_fields, "APPROVED3 without PENDING3: %s", line);
+    size_t pending_length = strlen(pending_fields);
+    FUZZ_CHECK(strncmp(fields, pending_fields, pending_length) == 0 &&
+               fields[pending_length] == ' ' &&
+               fields + pending_length + 1 == counter_text,
+               "approved fields differ from the pending request:\n  %s\n  PENDING3 %s",
+               line, pending_fields);
+    FUZZ_CHECK(counter > last_counter && counter <= 0xFFFFFFFEul,
+               "counter %lu not above the previous %u", counter, last_counter);
+    FUZZ_CHECK(counter == counter_value(),
+               "signed counter %lu but device counter is %u", counter, counter_value());
+
+    /* The counter must already be in flash: a reset now must not let the
+     * device use it again. */
+    fuzz_reset_counter();
+    counter_init();
+    FUZZ_CHECK(counter_value() == counter, "counter %lu was not stored (flash has %u)",
+               counter, counter_value());
+
+    char message[256];
+    int length = snprintf(message, sizeof(message), "SIGNER-LAB-V3 %.*s",
+                          (int)(signature - fields), fields);
+    uint8_t raw[64];
+    for (int i = 0; i < 64; ++i) {
+        raw[i] = hex_byte(signature + 1 + 2 * i);
+    }
+    FUZZ_CHECK(length > 0 && crypto_ed25519_check(raw, keystore_public_key(),
+                                                  (const uint8_t *)message,
+                                                  (size_t)length) == 0,
+               "APPROVED3 signature does not verify: %s", line);
+
+    last_counter = (uint32_t)counter;
+    have_pending_fields = 0;
+}
+
+static void check_line(const char *line)
+{
+    static const char *const known[] = {
+        "PONG", "READY", "WAITING_APPROVAL", "OK", "BUTTON", "PUBKEY",
+        "COUNTER", "PENDING3", "APPROVED3", "CANCELLED3", "TIMEOUT3", "ERR",
+        "FWINFO", "FWREADY", "FWOK", "FWSTAGED", "FWABORTED", "REBOOTING",
+        "INFO", "WARN",
+    };
+    int found = 0;
+
+    if (getenv("FUZZ_VERBOSE") != NULL) {
+        fprintf(stderr, "  device: %s\n", line);
+    }
+    for (const char *c = line; *c != '\0'; ++c) {
+        FUZZ_CHECK(*c >= 32 && *c <= 126, "non-printable byte in answer: %s", line);
+    }
+    for (size_t i = 0u; i < sizeof(known) / sizeof(known[0]); ++i) {
+        found |= starts_with(line, known[i]);
+    }
+    FUZZ_CHECK(found, "unknown answer: %s", line);
+
+    if (starts_with(line, "PENDING3")) {
+        FUZZ_CHECK(approval_is_pending(), "PENDING3 but nothing pending");
+        FUZZ_CHECK(strlen(line) - 9u < sizeof(pending_fields), "long PENDING3");
+        strcpy(pending_fields, line + 9);
+        have_pending_fields = 1;
+    } else if (starts_with(line, "APPROVED3")) {
+        check_approved(line);
+    } else if (starts_with(line, "CANCELLED3") || starts_with(line, "TIMEOUT3")) {
+        const char *fields = strchr(line, ' ');
+        FUZZ_CHECK(have_pending_fields && fields != NULL &&
+                   strcmp(fields + 1, pending_fields) == 0,
+                   "%s does not match the pending request %s", line, pending_fields);
+        have_pending_fields = 0;
+    } else if (starts_with(line, "FWSTAGED")) {
+        struct boot_state state;
+        fuzz_reset_bootstate();
+        bootstate_load(&state);
+        FUZZ_CHECK(state.pending == SLOT_B && state.tried == 0u,
+                   "FWSTAGED but boot state has pending=%u tried=%u",
+                   state.pending, state.tried);
+    }
+}
+
+static void check_output(void)
+{
+    size_t length;
+    const char *output = fuzz_output(&length);
+    char copy[1u << 16];
+
+    if (length == 0u) {
+        return;
+    }
+    FUZZ_CHECK(length >= 2u && output[length - 2] == '\r' && output[length - 1] == '\n',
+               "answer is not a complete line: %.*s", (int)length, output);
+    memcpy(copy, output, length + 1u);
+    fuzz_output_clear();
+
+    char *cursor = copy;
+    while (*cursor != '\0') {
+        char *end = strstr(cursor, "\r\n");
+        FUZZ_CHECK(end != NULL, "line without CRLF");
+        *end = '\0';
+        FUZZ_CHECK(strchr(cursor, '\r') == NULL && strchr(cursor, '\n') == NULL,
+                   "stray line break in answer");
+        check_line(cursor);
+        cursor = end + 2;
+    }
+}
+
+static void check_state(void)
+{
+    FUZZ_CHECK(!(approval_is_pending() && update_in_progress()),
+               "approval pending while an image transfer is open");
+    FUZZ_CHECK(!approval_is_pending() || fuzz_led,
+               "approval pending but the LED is off");
+}
+
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+{
+    static volatile size_t position;
+    static volatile uint32_t now;
+
+    restore_flash();
+    fuzz_flash_writable = ~0u;      /* boot as after the initial one */
+    fuzz_output_clear();
+    boot();
+    fuzz_output_clear();
+    fuzz_flash_writable = WRITABLE_AFTER_BOOT;
+
+    last_counter = counter_value();
+    have_pending_fields = 0;
+    now = 1000u;
+    position = 0u;
+
+    fuzz_reset_armed = 1;
+    if (setjmp(fuzz_reset_point) != 0) {
+        /* REBOOT: the device resets. Check what it said before. */
+        fuzz_reset_armed = 0;
+        check_output();
+        return 0;
+    }
+
+    for (; position < size; ++position) {
+        uint8_t byte = data[position];
+        switch (byte) {
+        case 0xFC: protocol_mark_overflow(); break;
+        case 0xFD: now += 25u; break;
+        case 0xFE: fuzz_button = !fuzz_button; break;
+        case 0xFF: now += 6000u; break;
+        default:   protocol_feed(byte, now); break;
+        }
+        now += 1u;
+        approval_poll(now);
+        check_output();
+        check_state();
+    }
+
+    fuzz_reset_armed = 0;
+    return 0;
+}

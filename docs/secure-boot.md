@@ -87,7 +87,9 @@ The boot state is a log of 16-byte records in sectors 7 and 8, written by
 both the bootloader and the application (`firmware/bootstate.c`). Each
 record is a full snapshot with a sequence number and a check word; the
 valid record with the highest sequence is the current state. Torn records
-(a reset during a write) fail the check and are ignored. When a sector is
+(a reset during a write) fail the check and are ignored. A sequence number
+is never used twice, even when a write reports an error (the record may
+have reached the flash anyway). When a sector is
 full the log continues in the other one, as for the approval counter.
 
 | Field | Meaning |

@@ -1,0 +1,62 @@
+name: Fuzz
+
+# Longer fuzzing than the 60 s per target in every CI run: weekly, and on
+# demand from the Actions tab (with a chosen duration).
+
+on:
+  schedule:
+    - cron: '17 3 * * 1'   # Mondays 03:17 UTC
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per fuzz target
+        required: true
+        default: '900'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fuzz
+  cancel-in-progress: false
+
+jobs:
+  fuzz:
+    name: Fuzz the firmware (long run)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install clang with libFuzzer
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-14 libclang-common-14-dev python3-venv
+          python3 -m venv "$RUNNER_TEMP/signer-host-venv"
+          HOST_PYTHON="$RUNNER_TEMP/signer-host-venv/bin/python"
+          "$HOST_PYTHON" -m pip install --only-binary=:all: -r requirements/host.txt
+          printf 'SIGNER_HOST_PYTHON=%s\n' "$HOST_PYTHON" >> "$GITHUB_ENV"
+
+      - name: Fuzz each target
+        env:
+          FUZZ_CC: clang-14
+          SECONDS_PER_TARGET: ${{ inputs.seconds || '900' }}
+        run: |
+          case "$SECONDS_PER_TARGET" in
+            ''|*[!0-9]*) echo "::error::seconds must be a number"; exit 1 ;;
+          esac
+          ./scripts/fuzz.sh "$SECONDS_PER_TARGET"
+
+      - name: Upload failing inputs and the grown corpus
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-results
+          path: |
+            fuzz/build/crashes/
+            fuzz/build/corpus/
+          if-no-files-found: ignore
