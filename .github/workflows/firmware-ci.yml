@@ -138,12 +138,30 @@ jobs:
       - name: Build Cortex-M4 crypto test
         run: bash scripts/build-crypto-test.sh
 
+      - name: Install Renode (pinned portable release)
+        # The portable release carries its own .NET runtime: no apt or PPA
+        # packages are needed (renode-test-action's dependency step broke
+        # on Ubuntu 22.04 runners in December 2026).
+        run: ./scripts/install-renode.sh "$RUNNER_TEMP/renode"
+
       - name: Run Renode tests
-        uses: antmicro/renode-test-action@dbc7b9d4a8aeb4a714be9b5421849bdf8702789d # v6.1.0
-        with:
-          renode-revision: v1.17.0
-          tests-to-run: 'tests/*.robot'
-          artifacts-path: test-results
+        timeout-minutes: 30
+        run: |
+          mkdir -p test-results
+          PATH="$RUNNER_TEMP/renode/venv/bin:$PATH" \
+            "$RUNNER_TEMP/renode/renode-test" -r test-results tests/*.robot
+
+      - name: Summarize Renode tests
+        if: always()
+        run: |
+          # renode-test writes the combined results to the working
+          # directory, and logs / snapshots of failed tests to logs/ and
+          # snapshots/.
+          mkdir -p test-results
+          for item in robot_output.xml log.html report.html logs snapshots; do
+            if [ -e "$item" ]; then mv "$item" test-results/; fi
+          done
+          python3 tests/robot_summary.py test-results >> "$GITHUB_STEP_SUMMARY" || true
 
       - name: Verify the approval receipt with the enrolled device key
         run: |

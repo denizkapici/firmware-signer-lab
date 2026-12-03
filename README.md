@@ -71,11 +71,14 @@ python -m unittest discover -s tests -p 'test_*.py' # host tests, no device need
 ```
 
 Run the Renode tests ([Renode 1.17](https://github.com/renode/renode/releases/tag/v1.17.0)
-with its `tests/requirements.txt` installed):
+portable release; `scripts/install-renode.sh` downloads it, checks its
+SHA-256 and installs its Python packages, exactly as CI does; x86_64 only):
 
 ```bash
+./scripts/install-renode.sh ~/renode
 bash scripts/build-crypto-test.sh
-SIGNER_HOST_PYTHON="$(command -v python)" /path/to/renode-test tests/*.robot
+SIGNER_HOST_PYTHON="$(command -v python)" PATH="$HOME/renode/venv/bin:$PATH" \
+    ~/renode/renode-test tests/*.robot
 ```
 
 ### Manual demo
