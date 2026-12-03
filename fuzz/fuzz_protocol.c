@@ -10,6 +10,7 @@
  *   0xFD  25 ms pass
  *   0xFE  the approval button changes state
  *   0xFF  6 s pass (longer than the approval timeout)
+ *   0xFB  the display starts or stops failing
  * Every byte also advances time by 1 ms and runs approval_poll().
  *
  * Besides crashes and sanitizer reports, the harness checks:
@@ -20,6 +21,8 @@
  *     than any before and already stored in flash;
  *   - an approval and an image transfer are never open at the same time,
  *     and the LED is on while an approval is pending;
+ *   - when PENDING3 is sent, the display shows exactly that request
+ *     (threat T5); if the display fails, nothing becomes pending;
  *   - FWSTAGED really records the new slot as pending in the boot state;
  *   - flash is only erased or written where the firmware may write
  *     (counter logs, the inactive slot, the boot state log), and no word
@@ -36,6 +39,7 @@
 #include "board.h"
 #include "bootstate.h"
 #include "counter.h"
+#include "display.h"
 #include "image.h"
 #include "keystore.h"
 #include "monocypher-ed25519.h"
@@ -63,8 +67,10 @@ static void boot(void)
     fuzz_led = 0;
     fuzz_button = 0;
 
+    fuzz_display_fail = 0;
     keystore_init();
     counter_init();
+    (void)display_init();
     update_init();
 }
 
@@ -192,6 +198,46 @@ static void check_approved(const char *line)
     have_pending_fields = 0;
 }
 
+/* The display must show the request in `fields` ("<id> <digest> <target>
+ * <expires>") exactly as display.h describes. */
+static void check_display_shows(const char *fields)
+{
+    char id[33], digest[65], target[33], expires[17];
+    char expected[8][22];
+
+    FUZZ_CHECK(sscanf(fields, "%32s %64s %32s %16s", id, digest, target, expires) == 4,
+               "cannot parse request fields: %s", fields);
+    memset(expected, 0, sizeof(expected));
+    for (char *c = target; *c != '\0'; ++c) {
+        if (*c >= 'a' && *c <= 'z') {
+            *c = (char)(*c - 'a' + 'A');
+        }
+    }
+    for (char *c = id; *c != '\0'; ++c) {
+        if (*c >= 'a' && *c <= 'z') {
+            *c = (char)(*c - 'a' + 'A');
+        }
+    }
+    for (char *c = digest; *c != '\0'; ++c) {
+        if (*c >= 'a' && *c <= 'z') {
+            *c = (char)(*c - 'a' + 'A');
+        }
+    }
+    snprintf(expected[0], 22, "APPROVE?");
+    snprintf(expected[1], 22, "TARGET:");
+    snprintf(expected[2], 22, "%.21s", target);
+    snprintf(expected[3], 22, "%s", strlen(target) > 21 ? target + 21 : "");
+    snprintf(expected[4], 22, "DIGEST FIRST/LAST:");
+    snprintf(expected[5], 22, "%.4s %.4s %.4s %.4s", digest, digest + 4, digest + 8, digest + 12);
+    snprintf(expected[6], 22, "%.4s %.4s %.4s %.4s", digest + 48, digest + 52, digest + 56, digest + 60);
+    snprintf(expected[7], 22, "ID %.8s", id);
+    for (int line = 0; line < 8; ++line) {
+        FUZZ_CHECK(strcmp(fuzz_display_shown[line], expected[line]) == 0,
+                   "display line %d shows '%s', expected '%s' for %s",
+                   line, fuzz_display_shown[line], expected[line], fields);
+    }
+}
+
 static void check_line(const char *line)
 {
     static const char *const known[] = {
@@ -215,6 +261,8 @@ static void check_line(const char *line)
 
     if (starts_with(line, "PENDING3")) {
         FUZZ_CHECK(approval_is_pending(), "PENDING3 but nothing pending");
+        FUZZ_CHECK(!fuzz_display_fail, "PENDING3 although the display failed");
+        check_display_shows(line + 9);
         FUZZ_CHECK(strlen(line) - 9u < sizeof(pending_fields), "long PENDING3");
         strcpy(pending_fields, line + 9);
         have_pending_fields = 1;
@@ -298,6 +346,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     for (; position < size; ++position) {
         uint8_t byte = data[position];
         switch (byte) {
+        case 0xFB: fuzz_display_fail = !fuzz_display_fail; break;
         case 0xFC: protocol_mark_overflow(); break;
         case 0xFD: now += 25u; break;
         case 0xFE: fuzz_button = !fuzz_button; break;

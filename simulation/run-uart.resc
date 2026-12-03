@@ -1,5 +1,6 @@
 mach create "SignerLab"
 
+include $ORIGIN/SSD1306.cs
 machine LoadPlatformDescription $ORIGIN/signer.repl
 # Factory-blank sectors 2-8 (counter, key store, slots, boot state):
 # the device generates a new key on first boot,

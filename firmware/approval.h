@@ -20,7 +20,10 @@
 int approval_is_pending(void);
 
 /* fields: "<request_id> <digest> <target> <expires_at>".
- * Returns 0 (and changes nothing) if the fields are not canonical. */
+ * Returns 0 (and changes nothing) if the fields are not canonical.
+ * The request is shown on the display (display.h) before it can be
+ * approved; if a display is fitted but cannot show it, the device answers
+ * ERR DISPLAY_FAILURE, nothing becomes pending, and 1 is returned. */
 int approval_start(const char *fields, uint32_t now);
 
 /* Returns 0 if nothing is pending. */

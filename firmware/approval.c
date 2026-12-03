@@ -1,6 +1,7 @@
 #include "approval.h"
 
 #include "counter.h"
+#include "display.h"
 #include "gpio.h"
 #include "keystore.h"
 #include "signer_crypto.h"
@@ -68,11 +69,12 @@ static void write_fields(void)
     uart_write(request.expires_at);
 }
 
-static void finish(const char *status)
+static void finish(const char *status, const char *shown)
 {
     pending = 0;
     armed = 0;
     led_set(0);
+    display_result(shown, 0);
 
     uart_write(status);
     uart_write(" ");
@@ -82,13 +84,35 @@ static void finish(const char *status)
     wipe(&request, sizeof(request));
 }
 
+/* error: the code after "ERR ", e.g. "NO_KEY". */
 static void abandon(const char *error)
 {
+    uart_write("ERR ");
     uart_write(error);
+    uart_write("\r\n");
     pending = 0;
     armed = 0;
     led_set(0);
+    display_result("NOT SIGNED", error);
     wipe(&request, sizeof(request));
+}
+
+static void show_approved(uint32_t counter)
+{
+    char detail[20] = "COUNTER ";
+    char digits[10];
+    uint32_t length = 8u;
+    uint32_t count = 0u;
+
+    do {
+        digits[count++] = (char)('0' + counter % 10u);
+        counter /= 10u;
+    } while (counter != 0u);
+    while (count != 0u) {
+        detail[length++] = digits[--count];
+    }
+    detail[length] = '\0';
+    display_result("APPROVED", detail);
 }
 
 static void approve(void)
@@ -99,14 +123,14 @@ static void approve(void)
     uint32_t counter;
 
     if (!keystore_ready()) {
-        abandon("ERR NO_KEY\r\n");
+        abandon("NO_KEY");
         return;
     }
 
     /* Store the new counter value before signing: after a reset the
      * device may skip a number, but it can never sign one twice. */
     if (!counter_next(&counter)) {
-        abandon("ERR COUNTER_FAILURE\r\n");
+        abandon("COUNTER_FAILURE");
         return;
     }
 
@@ -117,7 +141,7 @@ static void approve(void)
                               request.digest, request.target,
                               request.expires_at, counter)) {
         /* Fields were validated on entry, so this indicates a bug. */
-        abandon("ERR SIGNING_FAILED\r\n");
+        abandon("SIGNING_FAILED");
         return;
     }
 
@@ -130,6 +154,7 @@ static void approve(void)
     pending = 0;
     armed = 0;
     led_set(0);
+    show_approved(counter);
 
     uart_write("APPROVED3 ");
     write_fields();
@@ -168,6 +193,14 @@ int approval_start(const char *fields, uint32_t now)
         return 0;
     }
 
+    /* Show the request before it can be approved. If a display is fitted
+     * but cannot show it, the request is refused: the button must never
+     * approve something the person cannot see. */
+    if (!display_request(parsed.request_id, parsed.digest, parsed.target)) {
+        uart_write("ERR DISPLAY_FAILURE\r\n");
+        return 1;
+    }
+
     request = parsed;
     started_at = now;
     raw_since = now;
@@ -188,7 +221,7 @@ int approval_cancel(void)
         return 0;
     }
 
-    finish("CANCELLED3");
+    finish("CANCELLED3", "CANCELLED");
     return 1;
 }
 
@@ -199,7 +232,7 @@ void approval_poll(uint32_t now)
     }
 
     if ((uint32_t)(now - started_at) >= APPROVAL_TIMEOUT_MS) {
-        finish("TIMEOUT3");
+        finish("TIMEOUT3", "TIMED OUT");
         return;
     }
 

@@ -17,6 +17,7 @@ from signer_lab import firmware_image
 
 # Special bytes understood by fuzz_protocol.c.
 OVERFLOW, WAIT_25MS, BUTTON, WAIT_6S = b"\xfc", b"\xfd", b"\xfe", b"\xff"
+DISPLAY_FAILS = b"\xfb"   # toggles display failure
 
 FUZZ_IMAGE_KEY = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
 SLOT_A, SLOT_B = 0x08020000, 0x08040000
@@ -58,6 +59,8 @@ def protocol_seeds():
         "held-button": BUTTON + REQUEST + WAIT_25MS + BUTTON + WAIT_25MS + BUTTON + WAIT_25MS,
         "busy": REQUEST + REQUEST + line("FWBEGIN 1024") + line("REBOOT"),
         "update": update(image) + line("FWINFO"),
+        "display-failure": (DISPLAY_FAILS + REQUEST + line("STATUS")
+                            + DISPLAY_FAILS + REQUEST + press),
         "update-then-request": line("FWBEGIN 1024") + REQUEST + line("FWABORT") + REQUEST,
         "update-old-version": update(small_image(SLOT_B, 0)),
         "update-bad-signature": update(image[:100] + b"\x00" + image[101:]),

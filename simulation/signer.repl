@@ -16,3 +16,5 @@ approveButton: Miscellaneous.Button @ gpioPortA
 
 nvic:
     systickFrequency: 16000000
+
+oled: Mocks.SSD1306 @ i2c1 0x3C

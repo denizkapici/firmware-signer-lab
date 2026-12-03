@@ -27,9 +27,11 @@
 #define RCC_AHB2ENR_RNGEN (1u << 6)
 
 #define RCC_AHB1ENR_GPIOAEN (1u << 0)
+#define RCC_AHB1ENR_GPIOBEN (1u << 1)
 #define RCC_AHB1ENR_GPIOCEN (1u << 2)
 #define RCC_AHB1ENR_GPIODEN (1u << 3)
 #define RCC_APB1ENR_UART4EN (1u << 19)
+#define RCC_APB1ENR_I2C1EN  (1u << 21)
 
 #define RCC_CSR_RMVF    (1u << 24)
 #define RCC_CSR_IWDGRST (1u << 29)
@@ -38,6 +40,13 @@
 #define GPIOA_MODER  REG32(0x40020000u)
 #define GPIOA_PUPDR  REG32(0x4002000Cu)
 #define GPIOA_IDR    REG32(0x40020010u)
+
+/* GPIOB: I2C1 SCL/SDA on PB6/PB7 (display) */
+#define GPIOB_MODER   REG32(0x40020400u)
+#define GPIOB_OTYPER  REG32(0x40020404u)
+#define GPIOB_OSPEEDR REG32(0x40020408u)
+#define GPIOB_PUPDR   REG32(0x4002040Cu)
+#define GPIOB_AFRL    REG32(0x40020420u)
 
 /* GPIOC: UART4 TX/RX on PC10/PC11 */
 #define GPIOC_MODER  REG32(0x40020800u)
@@ -65,6 +74,29 @@
 #define USART_CR1_TE     (1u << 3)
 #define USART_CR1_RXNEIE (1u << 5)
 #define USART_CR1_UE     (1u << 13)
+
+/* I2C1 (display) */
+#define I2C1_CR1     REG32(0x40005400u)
+#define I2C1_CR2     REG32(0x40005404u)
+#define I2C1_DR      REG32(0x40005410u)
+#define I2C1_SR1     REG32(0x40005414u)
+#define I2C1_SR2     REG32(0x40005418u)
+#define I2C1_CCR     REG32(0x4000541Cu)
+#define I2C1_TRISE   REG32(0x40005420u)
+
+#define I2C_CR1_PE    (1u << 0)
+#define I2C_CR1_START (1u << 8)
+#define I2C_CR1_STOP  (1u << 9)
+#define I2C_CR1_SWRST (1u << 15)
+#define I2C_SR1_SB    (1u << 0)
+#define I2C_SR1_ADDR  (1u << 1)
+#define I2C_SR1_BTF   (1u << 2)
+#define I2C_SR1_TXE   (1u << 7)
+#define I2C_SR1_BERR  (1u << 8)
+#define I2C_SR1_ARLO  (1u << 9)
+#define I2C_SR1_AF    (1u << 10)
+#define I2C_SR2_BUSY  (1u << 1)
+#define I2C_CCR_FS    (1u << 15)
 
 /* Random number generator */
 #define RNG_CR       REG32(0x50060800u)

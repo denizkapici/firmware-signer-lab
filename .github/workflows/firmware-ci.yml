@@ -44,8 +44,8 @@ jobs:
             --suppress=missingIncludeSystem \
             -Ifirmware -Ifirmware/boot firmware/*.c firmware/boot/*.c
 
-      - name: ruff (host client, tests, fuzz seeds)
-        run: python3 -m ruff check host tests fuzz
+      - name: ruff (host client, tests, fuzz seeds, scripts)
+        run: python3 -m ruff check host tests fuzz scripts
 
   fuzz:
     name: Fuzz the firmware (libFuzzer, ASan, UBSan)

@@ -94,9 +94,20 @@ Renode and CI. Threat numbers refer to [threat-model.md](threat-model.md).
 - Found and fixed: a boot state sequence number could be reused after a
   flash error, letting an older record win at the next boot.
 
+## 4b. Approval display — done (v0.9) (T5)
+
+- SSD1306 128×64 OLED on I2C1 (PB6/PB7): polling I2C driver with time
+  limits, 5×7 font generated from `scripts/font5x7.py`.
+- While a request is pending, the display shows the target, the first and
+  last 16 digest digits and the request ID prefix; `signer-lab approve`
+  prints the same lines. A fitted display that cannot show the request
+  makes the device refuse it (`ERR DISPLAY_FAILURE`).
+- Renode: a C# SSD1306 model (`simulation/SSD1306.cs`) keeps the display
+  RAM; tests decode it back to text and compare with the host's lines.
+- Not yet in the KiCad schematic (a 4-pin header for a standard module).
+
 ## 4. Later
 
-- Small I2C OLED showing target and a digest fingerprint (T5).
 - Simulated secure element in Renode (Python peripheral) to hold the key.
 - Signing service with policy (which project may request which target)
   and a hash-chained audit log.

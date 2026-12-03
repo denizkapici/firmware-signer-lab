@@ -22,6 +22,15 @@ KiCad 10 project in [`signer-board/`](signer-board/). Not manufactured yet.
 | UART TX / RX | PC10 / PC11 | `firmware/uart.c` (UART4, AF8) | `sysbus.uart4` |
 | Approve button | PA0 | `firmware/gpio.c` | `gpioPortA.approveButton` |
 | Status LED | PD12 | `firmware/gpio.c` | `gpioPortD.statusLed` |
+| Display I2C SCL / SDA | PB6 / PB7 | `firmware/i2c.c`, `firmware/ssd1306.c` (I2C1, AF4, address 0x3C) | `sysbus.i2c1.oled` (`simulation/SSD1306.cs`) |
+
+### Approval display (not in the schematic yet)
+
+The firmware supports a standard 0.96" SSD1306 128×64 I2C OLED module
+(4 pins: GND, VCC, SCL, SDA; address 0x3C; most modules include the I2C
+pull-ups). Until the board has a header for it, wire a module to PB6
+(SCL), PB7 (SDA), 3.3 V and GND. Without a module the firmware reports
+`WARN NO_DISPLAY` and works as before.
 
 ## Exporting fabrication and review files
 
@@ -44,4 +53,6 @@ Commit `exports/` so the board can be reviewed without opening KiCad.
 - No reverse-polarity or ESD protection on the 5 V input.
 - No USB connection; the UART needs an external USB-UART adapter.
 - No mounting holes or test points.
-- No display, so the user cannot see what is being approved.
+- No header for the approval display (supported by the firmware since
+  v0.9): add a 4-pin header J4 (GND, 3V3, PB6, PB7), with 4.7 kΩ pull-ups
+  on SCL/SDA as an option for modules without them.
