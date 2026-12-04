@@ -30,6 +30,7 @@
 #define RCC_AHB1ENR_GPIOBEN (1u << 1)
 #define RCC_AHB1ENR_GPIOCEN (1u << 2)
 #define RCC_AHB1ENR_GPIODEN (1u << 3)
+#define RCC_APB1ENR_USART3EN (1u << 18)
 #define RCC_APB1ENR_UART4EN (1u << 19)
 #define RCC_APB1ENR_I2C1EN  (1u << 21)
 
@@ -57,6 +58,13 @@
 #define GPIOD_OTYPER REG32(0x40020C04u)
 #define GPIOD_PUPDR  REG32(0x40020C0Cu)
 #define GPIOD_BSRR   REG32(0x40020C18u)
+
+/* USART3: link to the secure element on PB10 (TX) / PB11 (RX) */
+#define USART3_SR    REG32(0x40004800u)
+#define USART3_DR    REG32(0x40004804u)
+#define USART3_BRR   REG32(0x40004808u)
+#define USART3_CR1   REG32(0x4000480Cu)
+#define GPIOB_AFRH   REG32(0x40020424u)
 
 /* UART4 */
 #define UART4_SR     REG32(0x40004C00u)

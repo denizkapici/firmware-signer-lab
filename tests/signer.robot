@@ -1,6 +1,8 @@
 *** Settings ***
-Documentation     Firmware behaviour on the simulated STM32F407 (UART4, PA0, PD12).
+Documentation     Firmware behaviour on the simulated STM32F407 (UART4, PA0, PD12)
+...               with its secure element (a second simulated MCU on USART3).
 Resource          ${RENODEKEYWORDS}
+Resource          secure_element.resource
 Library           String
 Library           Process
 Suite Setup       Setup
@@ -22,15 +24,25 @@ ${KEYSTORE}       0x0800C000
 *** Keywords ***
 Prepare Signer
     Create Signer Machine
+    Connect Secure Element
     Start Signer    ^INFO DISPLAY SSD1306$
 
 Prepare Signer Without Display
     Create Signer Machine
+    Connect Secure Element
     Execute Command    sysbus.i2c1 Unregister sysbus.i2c1.oled
     Start Signer    ^WARN NO_DISPLAY$
 
+Prepare Signer Without Secure Element
+    Create Signer Machine
+    Create Terminal Tester    sysbus.uart4    timeout=5    machine=SignerLab    defaultPauseEmulation=true
+    Start Emulation
+    Wait For Line On Uart    ^WARN NO_SECURE_ELEMENT$    treatAsRegex=true
+    Wait For Line On Uart    ^Signer firmware started$    treatAsRegex=true
+
 Create Signer Machine
     Reset Emulation
+    Create Secure Element
     Execute Command    mach create "SignerLab"
     Execute Command    include @${CURDIR}/../simulation/SSD1306.cs
     Execute Command    machine LoadPlatformDescription @${CURDIR}/../simulation/signer.repl
@@ -50,9 +62,10 @@ Create Signer Machine
 
 Start Signer
     [Arguments]    ${display_line}
-    Create Terminal Tester    sysbus.uart4    timeout=3    defaultPauseEmulation=true
+    Create Terminal Tester    sysbus.uart4    timeout=3    machine=SignerLab    defaultPauseEmulation=true
     Start Emulation
     Wait For Line On Uart    ^BOOT SLOT A OK version=1$    treatAsRegex=true
+    Wait For Line On Uart    ^INFO SECURE_ELEMENT$    treatAsRegex=true
     Wait For Line On Uart    ^INFO KEY_GENERATED$    treatAsRegex=true
     Wait For Line On Uart    ^INFO COUNTER 0$    treatAsRegex=true
     Wait For Line On Uart    ${display_line}    treatAsRegex=true
@@ -110,9 +123,8 @@ Release Button
 Restart With Counter Log
     [Arguments]    ${image}    ${expected_counter}
     Execute Command    pause
-    Execute Command    sysbus LoadBinary @${image} 0x08008000
-    Execute Command    machine Reset
-    Start Emulation
+    On Secure Element    sysbus LoadBinary @${image} 0x08008000
+    Power Cycle
     Wait For Line On Uart    ^INFO KEY_LOADED$    treatAsRegex=true
     Wait For Line On Uart    ^INFO COUNTER ${expected_counter}$    treatAsRegex=true
     Wait For Line On Uart    ^Signer firmware started$    treatAsRegex=true
@@ -126,10 +138,6 @@ Make Counter Log
     Should Be Equal As Integers    ${result.rc}    0    ${result.stderr}
     RETURN    ${image}
 
-Flash Word Should Be
-    [Arguments]    ${address}    ${expected}
-    ${word}=    Execute Command    sysbus ReadDoubleWord ${address}
-    Should Be Equal As Integers    ${word.strip()}    ${expected}
 
 *** Test Cases ***
 PING Should Return PONG
@@ -216,22 +224,22 @@ Approval Should Verify With The Device Public Key
 
 First Boot Should Generate A Key That Survives Reset
     ${first}=    Read Device Public Key
-    Execute Command    machine Reset
-    Start Emulation
+    Power Cycle
     Wait For Line On Uart    ^INFO KEY_LOADED$    treatAsRegex=true
     Wait For Line On Uart    ^Signer firmware started$    treatAsRegex=true
     ${second}=    Read Device Public Key
     Should Be Equal As Strings    ${first}    ${second}
+    # The key is in the secure element's flash, not in the signer MCU's.
+    Secure Element Flash Word Should Be    ${KEYSTORE}    0x59454B53
     ${magic}=    Execute Command    sysbus ReadDoubleWord ${KEYSTORE}
-    Should Be Equal As Integers    ${magic.strip()}    0x59454B53
+    Should Be Equal As Integers    ${magic.strip()}    0xFFFFFFFF
 
 Corrupted Key Record Should Block Signing And Not Be Replaced
     Read Device Public Key
     Execute Command    pause
-    # Flip one byte of the stored seed directly in flash.
-    Execute Command    sysbus WriteByte 0x0800C010 0x5A
-    Execute Command    machine Reset
-    Start Emulation
+    # Flip one byte of the stored seed directly in the secure element's flash.
+    On Secure Element    sysbus WriteByte 0x0800C010 0x5A
+    Power Cycle
     Wait For Line On Uart    ^WARN KEY_CORRUPT$    treatAsRegex=true
     Wait For Line On Uart    ^Signer firmware started$    treatAsRegex=true
     Send Command And Expect    PUBKEY    ERR NO_KEY
@@ -239,9 +247,8 @@ Corrupted Key Record Should Block Signing And Not Be Replaced
     LED State Should Be    False
     Send Command And Expect    STATUS    READY
     # The record is kept for inspection, not silently regenerated.
-    ${magic}=    Execute Command    sysbus ReadDoubleWord ${KEYSTORE}
-    Should Be Equal As Integers    ${magic.strip()}    0x59454B53
-    ${byte}=    Execute Command    sysbus ReadByte 0x0800C010
+    Secure Element Flash Word Should Be    ${KEYSTORE}    0x59454B53
+    ${byte}=    On Secure Element    sysbus ReadByte 0x0800C010
     Should Be Equal As Integers    ${byte.strip()}    0x5A
 
 Held Button Should Require Release And Another Press
@@ -345,17 +352,16 @@ Counter Should Increase Once Per Approval And Survive Reset
     ${second}=    Approve Request    ${FIELDS_B}
     Should Be Equal As Integers    ${second}    2
     Send Command And Expect    COUNTER    COUNTER 2
-    Execute Command    machine Reset
-    Start Emulation
+    Power Cycle
     Wait For Line On Uart    ^INFO COUNTER 2$    treatAsRegex=true
     Wait For Line On Uart    ^Signer firmware started$    treatAsRegex=true
     Release Button
     ${third}=    Approve Request    ${FIELDS_A}
     Should Be Equal As Integers    ${third}    3
     # Log entries: (1, ~1), (2, ~2), (3, ~3) at the start of sector 2.
-    Flash Word Should Be    0x08008000    1
-    Flash Word Should Be    0x08008004    0xFFFFFFFE
-    Flash Word Should Be    0x08008010    3
+    Secure Element Flash Word Should Be    0x08008000    1
+    Secure Element Flash Word Should Be    0x08008004    0xFFFFFFFE
+    Secure Element Flash Word Should Be    0x08008010    3
 
 Cancelled And Timed Out Requests Should Not Use The Counter
     Send Command And Expect    REQUEST3 ${FIELDS_A}    PENDING3 ${FIELDS_A}
@@ -363,7 +369,7 @@ Cancelled And Timed Out Requests Should Not Use The Counter
     Send Command And Expect    REQUEST3 ${FIELDS_B}    PENDING3 ${FIELDS_B}
     Wait For Line On Uart    ^TIMEOUT3 ${FIELDS_B}$    timeout=6    treatAsRegex=true
     Send Command And Expect    COUNTER    COUNTER 0
-    Flash Word Should Be    0x08008000    0xFFFFFFFF
+    Secure Element Flash Word Should Be    0x08008000    0xFFFFFFFF
 
 Full Counter Sector Should Continue In The Other Sector
     # 16 KB / 8 bytes = 2048 entries: sector 2 is completely full.
@@ -371,10 +377,9 @@ Full Counter Sector Should Continue In The Other Sector
     Restart With Counter Log    ${image}    2048
     ${counter}=    Approve Request    ${FIELDS_A}
     Should Be Equal As Integers    ${counter}    2049
-    Flash Word Should Be    0x08010000    2049
-    Flash Word Should Be    0x08010004    0xFFFFF7FE
-    Execute Command    machine Reset
-    Start Emulation
+    Secure Element Flash Word Should Be    0x08010000    2049
+    Secure Element Flash Word Should Be    0x08010004    0xFFFFF7FE
+    Power Cycle
     Wait For Line On Uart    ^INFO COUNTER 2049$    treatAsRegex=true
     Wait For Line On Uart    ^Signer firmware started$    treatAsRegex=true
 
@@ -385,8 +390,8 @@ Torn Counter Entry Should Be Ignored And Skipped
     ${counter}=    Approve Request    ${FIELDS_A}
     Should Be Equal As Integers    ${counter}    3
     # Written after the torn slot, never on top of it.
-    Flash Word Should Be    0x08008010    0x7FFFFFFF
-    Flash Word Should Be    0x08008018    3
+    Secure Element Flash Word Should Be    0x08008010    0x7FFFFFFF
+    Secure Element Flash Word Should Be    0x08008018    3
 
 Firmware Update Commands Should Validate Their Input
     Send Command And Expect    FWINFO    FWINFO slot=A version=1 min=1 pending=none
@@ -471,3 +476,29 @@ Device Without Display Should Warn And Still Approve
     [Setup]    Prepare Signer Without Display
     ${counter}=    Approve Request    ${FIELDS_A}
     Should Be Equal As Integers    ${counter}    1
+
+Signer Without Secure Element Should Refuse To Sign
+    [Setup]    Prepare Signer Without Secure Element
+    Send Command And Expect    PUBKEY    ERR NO_KEY
+    Send Command And Expect    REQUEST3 ${FIELDS_A}    ERR NO_KEY
+    Send Command And Expect    COUNTER    COUNTER 0
+    Send Command And Expect    PING    PONG
+
+Signer MCU Flash Should Never Hold Key Or Counter
+    ${counter}=    Approve Request    ${FIELDS_A}
+    Should Be Equal As Integers    ${counter}    1
+    FOR    ${address}    IN    0x08008000    0x0800C000    0x0800C010    0x08010000
+        ${word}=    Execute Command    sysbus ReadDoubleWord ${address}
+        Should Be Equal As Integers    ${word.strip()}    0xFFFFFFFF
+    END
+    Secure Element Flash Word Should Be    0x08008000    1
+
+Secure Element Reset Should Not Reuse A Counter Value
+    ${first}=    Approve Request    ${FIELDS_A}
+    Release Button
+    # Only the secure element restarts; the signer MCU keeps running.
+    Execute Command    pause
+    On Secure Element    machine Reset
+    Execute Command    emulation RunFor "0.200"
+    ${second}=    Approve Request    ${FIELDS_B}
+    Should Be True    ${second} > ${first}

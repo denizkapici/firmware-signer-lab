@@ -1,0 +1,69 @@
+/*
+ * Secure element firmware: a second microcontroller that holds the device
+ * key and the approval counter, and signs approvals for the signer MCU.
+ * It answers one command line at a time on UART4 (see se_protocol.h);
+ * the signer MCU decides *whether* to sign (button, display), the secure
+ * element is the only place that *can* sign.
+ */
+
+#include <stdint.h>
+
+#include "board.h"
+#include "counter.h"
+#include "keystore.h"
+#include "se_protocol.h"
+#include "system.h"
+#include "uart.h"
+
+int main(void);
+
+int main(void)
+{
+    char line[SE_LINE_MAX + 1u];
+    char reply[SE_REPLY_MAX + 1u];
+    uint32_t length = 0u;
+    int too_long = 0;
+    enum keystore_state state;
+    int generated;
+
+    systick_init();
+    uart_init();
+
+    /* keystore_init() reports on the link with INFO/WARN lines; the
+     * signer MCU ignores them and asks INFO instead. */
+    /* The key is generated in this boot if the key store was empty. */
+    generated = *(const volatile uint32_t *)KEYSTORE_ADDRESS == 0xFFFFFFFFu;
+    state = keystore_init();
+    (void)counter_init();
+    se_protocol_init(state, generated);
+
+    for (;;) {
+        uint8_t byte;
+
+        if (!uart_read_byte(&byte)) {
+            continue;
+        }
+        if (byte == '\r') {
+            continue;
+        }
+        if (byte != '\n') {
+            if (length < SE_LINE_MAX) {
+                line[length++] = (char)byte;
+            } else {
+                too_long = 1;
+            }
+            continue;
+        }
+
+        line[length] = '\0';
+        if (too_long || uart_take_overflow()) {
+            uart_write("ERR TOO_LONG\r\n");
+        } else if (length != 0u) {
+            se_handle(line, reply, sizeof(reply));
+            uart_write(reply);
+            uart_write("\r\n");
+        }
+        length = 0u;
+        too_long = 0;
+    }
+}

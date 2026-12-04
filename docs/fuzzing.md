@@ -27,12 +27,15 @@ that zeroes its static variables, which is what a reset does to RAM.
 | Target | Code under test | What is checked besides crashes and sanitizer reports |
 | --- | --- | --- |
 | `fuzz_protocol` | `protocol.c`, `approval.c`, `update.c`, `counter.c`, `bootstate.c`, `keystore.c`, `signer_crypto.c`, `image.c`: the whole UART command handling of a booted device | Every answer is a complete line of printable ASCII with a known first word. `APPROVED3` carries a valid device signature over exactly the fields that were `PENDING3`, with a counter higher than any before and already stored in flash. An approval and an image transfer are never open together; the LED is on while an approval is pending. `FWSTAGED` really records the new slot. When `PENDING3` is sent the display shows exactly that request; if drawing fails, nothing becomes pending. Flash is only written where the firmware may write, and no word is programmed twice without an erase. |
+| `fuzz_secure_element` | `se/se_protocol.c` with `keystore.c`, `counter.c`, `signer_crypto.c` (the secure element), and `secure_element.c` (the signer MCU's client) | Every reply of the secure element is one printable line of a known kind; every `SIG` verifies with the stored key over exactly the requested fields, with a counter larger than any before and already in flash. The client, given hostile replies, never accepts a signature that does not verify or a counter that does not increase. |
 | `fuzz_image` | `boot/image.c`, the bootloader's image check | An accepted image has exactly the signature the key holder makes for it (no bypass), a valid size, a stack pointer in RAM and an entry point inside the image. Reads past the slot are caught by AddressSanitizer. |
 | `fuzz_flash_logs` | `counter.c`, `bootstate.c`, `keystore.c` on arbitrary old flash contents, with flash errors and power cuts | The counter never returns a value twice, also across resets and power cuts. A stored boot state is read back after a reset (or, after failed stores, one of those). A loaded boot state is always in range. An existing key store is never replaced; a READY key store holds a matching key pair. |
 
 `fuzz_protocol` input bytes are UART bytes, except `0xFC` (lost bytes),
 `0xFD` (25 ms pass), `0xFE` (button changes state), `0xFF` (6 s pass) and
-`0xFB` (the display starts or stops failing).
+`0xFB` (the display starts or stops failing) and `0xFA` (the secure
+element link goes down or comes back). `fuzz_protocol` runs the real
+secure element behind the link.
 The other input formats are described at the top of each target.
 
 ## Running

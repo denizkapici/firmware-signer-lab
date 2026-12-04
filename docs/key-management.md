@@ -1,5 +1,11 @@
 # Key management
 
+> Since v0.10 the key store and the counter described here run on the
+> **secure element**, a second MCU, not on the signer MCU
+> ([secure-element.md](secure-element.md)). The layout and the records are
+> unchanged; the addresses below are in the secure element's flash. The
+> signer MCU's sectors 2–4 stay erased.
+
 The signer generates its own Ed25519 key on first boot. The private seed
 never leaves the device over UART; only the public key can be read
 (`PUBKEY`). The host trusts a device after *enrolment*: it stores that
@@ -9,7 +15,7 @@ public key once and accepts only signatures that verify with it.
 
 | Region | Address | Size | Contents |
 | --- | --- | --- | --- |
-| Sectors 0–1 | `0x08000000` | 32 KB | Bootloader |
+| Sectors 0–1 | `0x08000000` | 32 KB | Bootloader (signer MCU); secure element firmware (secure element) |
 | Sector 2 | `0x08008000` | 16 KB | Approval counter log A |
 | Sector 3 | `0x0800C000` | 16 KB | Key store |
 | Sector 4 | `0x08010000` | 64 KB | Approval counter log B |
@@ -108,7 +114,7 @@ Every other command (`approve`, `accept`, `verify`) takes
 
 Renode starts flash zero-filled, unlike a real chip. The test setup and
 `simulation/*.resc` load erased images (`firmware/build/blank-16k.bin`,
-`blank-64k.bin`) into sectors 2, 3 and 4 once, so every new Renode machine
+`blank-64k.bin`) into the secure element's sectors 2, 3 and 4 once, so every new Renode machine
 behaves like a new, blank chip: it generates a new key and starts the
 counter at 0. The reset macro reloads only the firmware image, so key and
 counter survive resets, including watchdog resets. Tests that need a

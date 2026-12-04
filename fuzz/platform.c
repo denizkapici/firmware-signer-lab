@@ -13,6 +13,7 @@
 #include "image.h"
 #include "monocypher-ed25519.h"
 #include "rng.h"
+#include "se_link.h"
 #include "system.h"
 #include "uart.h"
 
@@ -283,6 +284,24 @@ int display_hardware_show(const display_text text)
     memcpy(fuzz_display_shown, text, sizeof(fuzz_display_shown));
     ++fuzz_display_frames;
     return 1;
+}
+
+/* --- secure element link ------------------------------------------------- */
+
+fuzz_se_link_fn fuzz_se_link;
+
+void se_link_init(void)
+{
+}
+
+int se_link_exchange(const char *request, char *reply, uint32_t reply_size,
+                     uint32_t timeout_ms)
+{
+    (void)timeout_ms;
+    if (fuzz_se_link == NULL || reply_size == 0u) {
+        return 0;
+    }
+    return fuzz_se_link(request, reply, reply_size);
 }
 
 /* --- reset ---------------------------------------------------------------- */

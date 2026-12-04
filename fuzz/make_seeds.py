@@ -18,6 +18,7 @@ from signer_lab import firmware_image
 # Special bytes understood by fuzz_protocol.c.
 OVERFLOW, WAIT_25MS, BUTTON, WAIT_6S = b"\xfc", b"\xfd", b"\xfe", b"\xff"
 DISPLAY_FAILS = b"\xfb"   # toggles display failure
+LINK_DOWN = b"\xfa"       # toggles the secure element link
 
 FUZZ_IMAGE_KEY = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
 SLOT_A, SLOT_B = 0x08020000, 0x08040000
@@ -59,6 +60,7 @@ def protocol_seeds():
         "held-button": BUTTON + REQUEST + WAIT_25MS + BUTTON + WAIT_25MS + BUTTON + WAIT_25MS,
         "busy": REQUEST + REQUEST + line("FWBEGIN 1024") + line("REBOOT"),
         "update": update(image) + line("FWINFO"),
+        "link-down": LINK_DOWN + REQUEST + press + LINK_DOWN + REQUEST + press,
         "display-failure": (DISPLAY_FAILS + REQUEST + line("STATUS")
                             + DISPLAY_FAILS + REQUEST + press),
         "update-then-request": line("FWBEGIN 1024") + REQUEST + line("FWABORT") + REQUEST,
@@ -113,6 +115,33 @@ def flash_log_seeds():
     }
 
 
+def secure_element_seeds():
+    fields = f"{REQUEST_ID} {DIGEST} production 1999999999"
+    server = b"\x00" + "\n".join([
+        "INFO", f"SIGN {fields}", f"SIGN {fields}", "SIGN x y z 1", "SIGN",
+        f"SIGN {fields} extra", "BOGUS", "INFO extra", "", "S" * 250,
+    ]).encode()
+    key, sig = "ab" * 32, "cd" * 64
+    client = b"\x01" + "\n".join([
+        f"SE LOADED 5 {key}", f"SIG 6 {sig}", "SIG 5 " + sig, "ERR NO_KEY",
+        "ERR COUNTER_FAILURE", f"SIG 4294967295 {sig}", f"SIG 07 {sig}", "SIG 8 abc",
+    ]).encode()
+    client_states = [
+        b"\x01" + text.encode() for text in (
+            f"SE GENERATED 0 {key}\nSIG 1 {sig}",
+            "SE CORRUPT 3 -\nSIG 4 " + sig,
+            "SE FAILED 0 -",
+            f"SE LOADED 01 {key}",
+            f"SE LOADED 1 {key[:-1]}",
+            "SE MAYBE 1 -",
+            "garbage",
+        )
+    ]
+    seeds = {"server": server, "client": client}
+    seeds.update({f"client-{i}": s for i, s in enumerate(client_states)})
+    return seeds
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
@@ -121,6 +150,7 @@ def main():
         ("fuzz_protocol", protocol_seeds()),
         ("fuzz_image", image_seeds()),
         ("fuzz_flash_logs", flash_log_seeds()),
+        ("fuzz_secure_element", secure_element_seeds()),
     ):
         directory = output / target
         directory.mkdir(parents=True, exist_ok=True)

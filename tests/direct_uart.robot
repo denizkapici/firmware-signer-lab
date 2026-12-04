@@ -1,6 +1,7 @@
 *** Settings ***
 Documentation     End to end: host CLI <-> PTY <-> simulated firmware.
 Resource          ${RENODEKEYWORDS}
+Resource          secure_element.resource
 Library           Process
 Library           OperatingSystem
 Suite Setup       Setup
@@ -19,6 +20,7 @@ Prepare Direct UART
     ${directory}=    Evaluate    tempfile.mkdtemp(prefix="signer-direct-")    modules=tempfile
     Set Test Variable    ${PTY_DIR}    ${directory}
     Reset Emulation
+    Create Secure Element
     Execute Command    mach create "SignerLab"
     Execute Command    include @${CURDIR}/../simulation/SSD1306.cs
     Execute Command    machine LoadPlatformDescription @${CURDIR}/../simulation/signer.repl
@@ -35,13 +37,14 @@ Prepare Direct UART
     # On every reset the bootloader starts and verifies slot A.
     Execute Command    macro reset "sysbus LoadELF @${CURDIR}/../firmware/build/bootloader.elf"
     Execute Command    runMacro $reset
+    Connect Secure Element
     Execute Command    emulation CreateUartPtyTerminal "direct_uart" "${PTY_DIR}/uart"
     Execute Command    connector Connect sysbus.uart4 direct_uart
     Execute Command    sysbus.gpioPortA.approveButton Release
     Execute Command    emulation RunFor "0.010"
     # Wait until the bootloader has started the application: commands sent
     # while the bootloader verifies the image would be lost.
-    Create Terminal Tester    sysbus.uart4    timeout=10    defaultPauseEmulation=true
+    Create Terminal Tester    sysbus.uart4    timeout=10    machine=SignerLab    defaultPauseEmulation=true
     Wait For Line On Uart    ^Signer firmware started$    treatAsRegex=true
     Enroll Device
     ${binary}=    Get Binary File    ${FIRMWARE}

@@ -77,6 +77,8 @@ cp "$BUILD/bootloader.bin" "$OUT/$PREFIX-bootloader.bin"
 cp "$BUILD/bootloader.elf" "$OUT/$PREFIX-bootloader.elf"
 cp "$BUILD/signer-slot-a.bin" "$OUT/$PREFIX-slot-a.bin"
 cp "$BUILD/signer-slot-b.bin" "$OUT/$PREFIX-slot-b.bin"
+cp "$BUILD/secure-element.bin" "$OUT/$PREFIX-secure-element.bin"
+cp "$BUILD/secure-element.elf" "$OUT/$PREFIX-secure-element.elf"
 cp "$KEYS/firmware-release.pub" "$OUT/$PREFIX-firmware-public-key.hex"
 cp "$KEYS/release.minisign.pub" "$OUT/$PREFIX-release.minisign.pub"
 

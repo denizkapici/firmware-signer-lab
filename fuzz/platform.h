@@ -93,6 +93,12 @@ extern int fuzz_display_fail;      /* input: drawing fails */
 extern int fuzz_display_frames;    /* output: frames drawn */
 extern char fuzz_display_shown[8][22]; /* output: last frame */
 
+/* --- secure element link ------------------------------------------------- */
+
+/* se_link_exchange() (firmware/se_link.h) calls this. NULL: no answer. */
+typedef int (*fuzz_se_link_fn)(const char *request, char *reply, uint32_t reply_size);
+extern fuzz_se_link_fn fuzz_se_link;
+
 /* --- signed images ------------------------------------------------------- */
 
 /* Fixed Ed25519 key used for firmware images in the fuzz build (seed

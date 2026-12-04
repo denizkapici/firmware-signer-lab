@@ -104,10 +104,9 @@ APP_SOURCES=(
     firmware/i2c.c
     firmware/font5x7.c
     firmware/fault.c
-    firmware/rng.c
     firmware/flash.c
-    firmware/keystore.c
-    firmware/counter.c
+    firmware/secure_element.c
+    firmware/se_link.c
     firmware/bootstate.c
     firmware/update.c
     firmware/boot/image.c
@@ -135,6 +134,22 @@ for object in "${APP_OBJECTS[@]}"; do
 done
 link firmware/app-b.ld test-hang-b
 
+# Secure element firmware (firmware/se/): key store, counter, signing.
+mkdir -p "$BUILD/se"
+compile "$BUILD/se" \
+    firmware/startup.s \
+    firmware/se/main.c \
+    firmware/se/se_protocol.c \
+    firmware/system.c \
+    firmware/uart.c \
+    firmware/rng.c \
+    firmware/flash.c \
+    firmware/keystore.c \
+    firmware/counter.c \
+    firmware/signer_crypto.c \
+    firmware/runtime.c
+link firmware/se/se.ld secure-element
+
 compile "$BUILD/boot" \
     firmware/startup.s \
     firmware/boot/main.c \
@@ -152,7 +167,8 @@ for slot in a b; do
         --key "$SIGNING_KEY" --version "$VERSION" --out "$BUILD/signer-slot-$slot.bin"
 done
 
-arm-none-eabi-size "$BUILD/bootloader.elf" "$BUILD/signer.elf" "$BUILD/signer-b.elf"
+arm-none-eabi-size "$BUILD/bootloader.elf" "$BUILD/signer.elf" "$BUILD/signer-b.elf" \
+    "$BUILD/secure-element.elf"
 
 # Factory-blank flash (0xFF): 16 KB (sectors 2, 3), 64 KB (sector 4) and
 # 128 KB (sectors 5-8). Renode starts flash zero-filled; tests load these

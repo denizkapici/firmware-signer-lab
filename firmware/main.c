@@ -1,11 +1,10 @@
 #include <stdint.h>
 
 #include "approval.h"
-#include "counter.h"
 #include "display.h"
 #include "gpio.h"
-#include "keystore.h"
 #include "protocol.h"
+#include "secure_element.h"
 #include "system.h"
 #include "uart.h"
 #include "update.h"
@@ -22,11 +21,8 @@ int main(void)
     if (watchdog_reset) {
         uart_write("WARN WATCHDOG_RESET\r\n");
     }
-    keystore_init();
-    counter_init();
-    uart_write("INFO COUNTER ");
-    uart_write_u32(counter_value());
-    uart_write("\r\n");
+    /* Key and counter live in the secure element (firmware/se/). */
+    se_init();
 
 #ifdef SIGNER_TEST_HANG_BEFORE_CONFIRM
     /* Test-only build (firmware/build/test-hang-*.bin): an image that is

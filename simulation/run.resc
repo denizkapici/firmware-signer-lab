@@ -1,3 +1,20 @@
+# Secure element: a second STM32F407 holding the device key and the
+# approval counter (firmware/se/), on the signer's USART3. Its flash
+# starts blank too, so the key is generated on first boot.
+mach create "SecureElement"
+machine LoadPlatformDescription $ORIGIN/secure-element.repl
+sysbus LoadBinary $ORIGIN/../firmware/build/blank-16k.bin 0x08008000
+sysbus LoadBinary $ORIGIN/../firmware/build/blank-16k.bin 0x0800C000
+sysbus LoadBinary $ORIGIN/../firmware/build/blank-64k.bin 0x08010000
+macro reset
+"""
+    sysbus LoadELF $ORIGIN/../firmware/build/secure-element.elf
+"""
+runMacro $reset
+
+# Both machines run in one thread, in turn (see tests/secure_element.resource).
+emulation SetGlobalSerialExecution true
+
 mach create "SignerLab"
 
 include $ORIGIN/SSD1306.cs
@@ -5,9 +22,8 @@ machine LoadPlatformDescription $ORIGIN/signer.repl
 
 showAnalyzer sysbus.uart4
 
-# Factory-blank sectors 2-8 (counter, key store, slots, boot state):
-# the device generates a new key on first boot,
-# so every new Renode session is a new device (enrol it again).
+# Factory-blank sectors (slots, boot state); every new Renode session is
+# a new device (enrol it again).
 sysbus LoadBinary $ORIGIN/../firmware/build/blank-16k.bin 0x08008000
 sysbus LoadBinary $ORIGIN/../firmware/build/blank-16k.bin 0x0800C000
 sysbus LoadBinary $ORIGIN/../firmware/build/blank-64k.bin 0x08010000
@@ -25,3 +41,9 @@ macro reset
     sysbus LoadELF $ORIGIN/../firmware/build/bootloader.elf
 """
 runMacro $reset
+
+emulation CreateUARTHub "selink"
+connector Connect sysbus.usart3 selink
+mach set "SecureElement"
+connector Connect sysbus.uart4 selink
+mach set "SignerLab"

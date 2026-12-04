@@ -7,7 +7,7 @@
 #   scripts/fuzz.sh run TARGET [SECONDS]
 #   scripts/fuzz.sh reproduce TARGET FILE...
 #
-# Targets: fuzz_protocol, fuzz_image, fuzz_flash_logs.
+# Targets: fuzz_protocol, fuzz_image, fuzz_flash_logs, fuzz_secure_element.
 #
 # Environment:
 #   FUZZ_CC             clang with libFuzzer (default: clang)
@@ -23,7 +23,7 @@ cd "$PROJECT_ROOT"
 CC="${FUZZ_CC:-clang}"
 PYTHON="${SIGNER_HOST_PYTHON:-python3}"
 BUILD=fuzz/build
-TARGETS=(fuzz_protocol fuzz_image fuzz_flash_logs)
+TARGETS=(fuzz_protocol fuzz_image fuzz_flash_logs fuzz_secure_element)
 
 # shellcheck disable=SC2054  # the commas in -fsanitize= are intended
 CFLAGS=(
@@ -33,7 +33,7 @@ CFLAGS=(
     # The firmware turns 32-bit flash addresses into pointers; the fuzz
     # build maps the simulated flash below 4 GB, so this is intended.
     -Wno-int-to-pointer-cast
-    -Ifuzz -Ifuzz/include -Ifirmware -Ifirmware/boot -Ifirmware/vendor/monocypher
+    -Ifuzz -Ifuzz/include -Ifirmware -Ifirmware/boot -Ifirmware/se -Ifirmware/vendor/monocypher
 )
 
 COMMON=(
@@ -48,7 +48,11 @@ sources_for() {
         fuzz_protocol)
             echo fuzz/wrap_protocol.c fuzz/wrap_approval.c fuzz/wrap_update.c \
                 fuzz/wrap_bootstate.c fuzz/wrap_counter.c fuzz/wrap_keystore.c \
-                firmware/signer_crypto.c firmware/display.c ;;
+                firmware/signer_crypto.c firmware/display.c \
+                firmware/secure_element.c firmware/se/se_protocol.c ;;
+        fuzz_secure_element)
+            echo fuzz/wrap_counter.c fuzz/wrap_keystore.c firmware/signer_crypto.c \
+                firmware/secure_element.c firmware/se/se_protocol.c ;;
         fuzz_image)
             echo ;;
         fuzz_flash_logs)
@@ -94,6 +98,7 @@ run() {
         fuzz_protocol) options+=(-max_len=4096) ;;
         fuzz_image) options+=(-max_len=8192) ;;
         fuzz_flash_logs) options+=(-max_len=2048) ;;
+        fuzz_secure_element) options+=(-max_len=2048) ;;
     esac
     # Inputs worth keeping (for example after a fixed bug) are committed
     # in fuzz/corpus/<target> and always replayed.

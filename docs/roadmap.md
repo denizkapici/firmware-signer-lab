@@ -106,9 +106,23 @@ Renode and CI. Threat numbers refer to [threat-model.md](threat-model.md).
   RAM; tests decode it back to text and compare with the host's lines.
 - Not yet in the KiCad schematic (a 4-pin header for a standard module).
 
+## 4c. Secure element — done (v0.10) (T1)
+
+- Key store, monotonic counter and Ed25519 signing moved to a second MCU
+  with its own firmware (`firmware/se/`) and a three-command link
+  protocol on USART3; the signer MCU keeps the UART protocol, display,
+  button and updates, and verifies every signature it receives.
+- Renode runs both chips connected by a UART hub; all suites use them.
+  New tests for a missing secure element, an empty signer MCU flash and a
+  secure element reset. Fuzzing covers the secure element and the signer
+  MCU's client with hostile replies.
+- Changed from the plan: a second simulated MCU instead of a Renode
+  Python peripheral, so the secure element runs real, tested firmware.
+- Next: move the approval button (and the display) to the secure element,
+  so a compromised signer MCU cannot get signatures without a press (T6).
+
 ## 4. Later
 
-- Simulated secure element in Renode (Python peripheral) to hold the key.
 - Signing service with policy (which project may request which target)
   and a hash-chained audit log.
 - Device-approved releases: a self-hosted runner with the board attached
