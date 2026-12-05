@@ -10,6 +10,7 @@
 
 #include "board.h"
 #include "counter.h"
+#include "display.h"
 #include "encoder.h"
 #include "keystore.h"
 #include "se_protocol.h"
@@ -38,6 +39,9 @@ int main(void)
     (void)counter_init();
     se_protocol_init(state, generated);
     encoder_init(system_milliseconds);
+    if (display_init()) {
+        display_idle();
+    }
 
     for (;;) {
         uint8_t byte;

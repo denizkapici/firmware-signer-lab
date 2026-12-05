@@ -2,6 +2,7 @@
 # approval counter (firmware/se/), on the signer's USART3. Its flash
 # starts blank too, so the key is generated on first boot.
 mach create "SecureElement"
+include $ORIGIN/SSD1306.cs
 machine LoadPlatformDescription $ORIGIN/secure-element.repl
 sysbus LoadBinary $ORIGIN/../firmware/build/blank-16k.bin 0x08008000
 sysbus LoadBinary $ORIGIN/../firmware/build/blank-16k.bin 0x0800C000

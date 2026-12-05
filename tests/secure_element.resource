@@ -11,6 +11,7 @@ Create Secure Element
     # Renode 1.17 can deadlock when two machines exchange UART bytes.
     Execute Command    emulation SetGlobalSerialExecution true
     Execute Command    mach create "SecureElement"
+    Execute Command    include @${CURDIR}/../simulation/SSD1306.cs
     Execute Command    machine LoadPlatformDescription @${CURDIR}/../simulation/secure-element.repl
     Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-16k.bin 0x08008000
     Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-16k.bin 0x0800C000
