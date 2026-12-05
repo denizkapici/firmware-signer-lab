@@ -140,6 +140,7 @@ compile "$BUILD/se" \
     firmware/startup.s \
     firmware/se/main.c \
     firmware/se/se_protocol.c \
+    firmware/se/encoder.c \
     firmware/system.c \
     firmware/uart.c \
     firmware/rng.c \
