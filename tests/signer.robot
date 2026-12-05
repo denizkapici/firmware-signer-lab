@@ -104,6 +104,13 @@ Display Should Show
     ...    expect    ${frame}    @{expected}
     Should Be Equal As Integers    ${result.rc}    0    ${result.stdout}${result.stderr}
 
+Secure Element Display Should Show
+    [Arguments]    @{expected}
+    ${frame}=    On Secure Element    sysbus.i2c1.oled Frame
+    ${result}=    Run Process    %{SIGNER_HOST_PYTHON=python3}    ${CURDIR}/oled.py
+    ...    expect    ${frame}    @{expected}
+    Should Be Equal As Integers    ${result.rc}    0    ${result.stdout}${result.stderr}
+
 Display Should Show Request
     [Arguments]    ${request_id}    ${digest}    ${target}
     ${frame}=    Execute Command    sysbus.i2c1.oled Frame
@@ -441,6 +448,11 @@ Display Should Show Ready After Start
     ${on}=    Execute Command    sysbus.i2c1.oled DisplayOn
     Should Contain    ${on}    True
     Display Should Show    SIGNER LAB    ${EMPTY}    READY
+
+Secure Element Display Should Show Ready After Start
+    ${on}=    On Secure Element    sysbus.i2c1.oled DisplayOn
+    Should Contain    ${on}    True
+    Secure Element Display Should Show    SIGNER LAB    ${EMPTY}    READY
 
 Pending Request Should Be Shown Before It Can Be Approved
     Send Command And Expect    REQUEST3 ${FIELDS_B}    PENDING3 ${FIELDS_B}

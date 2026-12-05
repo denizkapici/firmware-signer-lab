@@ -121,11 +121,47 @@ Renode and CI. Threat numbers refer to [threat-model.md](threat-model.md).
 - Next: move the approval button (and the display) to the secure element,
   so a compromised signer MCU cannot get signatures without a press (T6).
 
-## 4. Later
+## Plan (one version per step)
 
-- Signing service with policy (which project may request which target)
-  and a hash-chained audit log.
-- Device-approved releases: a self-hosted runner with the board attached
-  asks for a button press before the release is published.
-- Board revision B: USB device, reverse-polarity and ESD protection,
-  mounting holes, test points, USB-UART bridge.
+- **v0.11 Trusted UI (T6):** the display and a rotary encoder move to
+  the secure element, which becomes the only part that shows requests
+  and reads the person's input. A 6-digit PIN (Argon2 hash in the secure
+  element, attempt counter stored before the check, key erased after 10
+  wrong PINs) unlocks the device. Approval by choosing the confirmation
+  code that the host prints among four codes on the display; a wrong
+  choice rejects the request.
+- **v0.12 M-of-N approval:** a host policy names the devices that may
+  approve each target and how many must; release and deploy checks
+  refuse approvals that do not meet it.
+- **v0.13 Deployment gate:** a GitHub Actions step that waits for an
+  approval from the device before deploying (self-hosted runner).
+- **v0.14 Transparency log:** every approval is appended to a Merkle
+  log; deployment refuses signatures that are not in it.
+- **v0.15 Attestation and fault injection:** the secure element signs
+  boot measurements; Renode instruction-skip tests and hardened checks.
+- **v0.16 Key backup:** Shamir split of the secure element seed and a
+  recovery procedure.
+- **v0.17 Formal verification:** TLA+ model of the approval protocol and
+  CBMC proofs of the state machines, checked in CI.
+- **v0.18 Supply chain:** reproducible builds, SBOM, OpenSSF Scorecard.
+- **v0.19 Web dashboard:** pending requests, codes and the audit log.
+- **Board revision B:** OLED header, secure element MCU and its link,
+  encoder, USB device, reverse-polarity and ESD protection, mounting
+  holes, test points.
+- **Ongoing:** README diagram, demo GIF and a documentation site.
+
+## Hardware track (v1.x, after v0.19)
+
+- **v1.0 SHA-512 core in Verilog:** cocotb tests against Python's
+  `hashlib`, simulated with Verilator in CI.
+- **v1.1 Ed25519 accelerator:** field multiplier and scalar
+  multiplication in Verilog, checked against the C implementation.
+- **v1.2 FPGA secure element:** an open RISC-V core (PicoRV32 or
+  VexRiscv) with the accelerator, encoder and display interfaces on an
+  iCE40/ECP5 board; the secure element firmware ported to RISC-V; open
+  toolchain (Yosys, nextpnr).
+- **v1.3 Tiny Tapeout (optional):** a small part (e.g. the SHA core or
+  the PIN/lockout logic) on a shared ASIC shuttle.
+- A self-made chip is for learning: unlike commercial secure elements,
+  it has no protection against side-channel or physical attacks. The
+  threat model will say so.

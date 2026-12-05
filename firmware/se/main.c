@@ -10,6 +10,8 @@
 
 #include "board.h"
 #include "counter.h"
+#include "display.h"
+#include "encoder.h"
 #include "keystore.h"
 #include "se_protocol.h"
 #include "system.h"
@@ -36,9 +38,17 @@ int main(void)
     state = keystore_init();
     (void)counter_init();
     se_protocol_init(state, generated);
+    encoder_init(system_milliseconds);
+    if (display_init()) {
+        display_idle();
+    }
 
     for (;;) {
         uint8_t byte;
+
+        /* Read before the UART, so the encoder is polled even when no
+         * byte arrives. The events are used from step 5 on. */
+        (void)encoder_poll(system_milliseconds);
 
         if (!uart_read_byte(&byte)) {
             continue;
