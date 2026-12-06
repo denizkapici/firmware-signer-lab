@@ -57,6 +57,9 @@ enum fuzz_fault {
  * `mask` is ANDed into the next word, so it is only partly programmed. */
 void fuzz_flash_arm_fault(enum fuzz_fault fault, uint32_t keep, uint32_t mask);
 
+/* An armed fault has not been used by a flash operation yet. */
+int fuzz_flash_fault_pending(void);
+
 /* Set when an armed power cut happened; cleared by the caller. */
 extern int fuzz_power_cut;
 
@@ -84,6 +87,7 @@ void fuzz_reset_update(uint32_t running_slot_address);
 void fuzz_reset_bootstate(void);
 void fuzz_reset_counter(void);
 void fuzz_reset_keystore(void);
+void fuzz_reset_pin_store(void);
 
 /* --- display ---------------------------------------------------------- */
 

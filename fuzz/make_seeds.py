@@ -142,6 +142,30 @@ def secure_element_seeds():
     return seeds
 
 
+def pin_store_seeds():
+    # fuzz_pin_store.c: start byte, then operations
+    # (0 correct, 1 wrong <pin>, 2 reboot, 3 fault <kind keep mask>,
+    #  4 set <pin>, 5 invalid <pin> <position>).
+    pin, other = bytes([1, 2, 3, 4, 5, 6]), bytes([9, 9, 9, 9, 9, 9])
+    correct, wrong, reboot = b"\x00", b"\x01" + other, b"\x02"
+
+    def fault(kind, keep=0, mask=0):
+        return b"\x03" + bytes([kind, keep]) + mask.to_bytes(4, "little")
+
+    start = b"\x01" + pin + b"\x00"
+    return {
+        "set-then-check": b"\x00" + b"\x04" + pin + correct + wrong + correct,
+        "ten-wrong": start + wrong * 10 + reboot + correct,
+        "nine-wrong-then-correct": start + wrong * 9 + correct + wrong,
+        "stored-attempts": b"\x01" + pin + b"\x02\x09" + wrong + reboot,
+        "rotation": b"\x01" + pin + b"\x01\x01" + correct + wrong + correct + reboot,
+        "power-cut-in-check": start + fault(2, 0, 0x00FF0000) + wrong + wrong,
+        "error-in-wipe": start + wrong * 9 + fault(1) + wrong + reboot,
+        "power-cut-in-set": b"\x00" + fault(2, 3) + b"\x04" + pin + correct,
+        "invalid": start + b"\x05" + pin + b"\x02" + b"\x04" + other,
+    }
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
@@ -151,6 +175,7 @@ def main():
         ("fuzz_image", image_seeds()),
         ("fuzz_flash_logs", flash_log_seeds()),
         ("fuzz_secure_element", secure_element_seeds()),
+        ("fuzz_pin_store", pin_store_seeds()),
     ):
         directory = output / target
         directory.mkdir(parents=True, exist_ok=True)

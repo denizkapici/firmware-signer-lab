@@ -106,6 +106,11 @@ void fuzz_flash_arm_fault(enum fuzz_fault fault, uint32_t keep, uint32_t mask)
     armed_mask = mask;
 }
 
+int fuzz_flash_fault_pending(void)
+{
+    return armed_fault != FUZZ_FAULT_NONE;
+}
+
 /* Returns the armed fault (and disarms it). */
 static enum fuzz_fault take_fault(uint32_t *keep, uint32_t *mask)
 {

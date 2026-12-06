@@ -23,7 +23,7 @@ cd "$PROJECT_ROOT"
 CC="${FUZZ_CC:-clang}"
 PYTHON="${SIGNER_HOST_PYTHON:-python3}"
 BUILD=fuzz/build
-TARGETS=(fuzz_protocol fuzz_image fuzz_flash_logs fuzz_secure_element)
+TARGETS=(fuzz_protocol fuzz_image fuzz_flash_logs fuzz_secure_element fuzz_pin_store)
 
 # shellcheck disable=SC2054  # the commas in -fsanitize= are intended
 CFLAGS=(
@@ -55,6 +55,8 @@ sources_for() {
                 firmware/secure_element.c firmware/se/se_protocol.c ;;
         fuzz_image)
             echo ;;
+        fuzz_pin_store)
+            echo fuzz/wrap_pin_store.c ;;
         fuzz_flash_logs)
             echo fuzz/wrap_bootstate.c fuzz/wrap_counter.c fuzz/wrap_keystore.c ;;
         *)
@@ -99,6 +101,7 @@ run() {
         fuzz_image) options+=(-max_len=8192) ;;
         fuzz_flash_logs) options+=(-max_len=2048) ;;
         fuzz_secure_element) options+=(-max_len=2048) ;;
+        fuzz_pin_store) options+=(-max_len=1024) ;;
     esac
     # Inputs worth keeping (for example after a fixed bug) are committed
     # in fuzz/corpus/<target> and always replayed.
