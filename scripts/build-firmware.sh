@@ -141,6 +141,7 @@ compile "$BUILD/se" \
     firmware/se/main.c \
     firmware/se/se_protocol.c \
     firmware/se/encoder.c \
+    firmware/se/pin_store.c \
     firmware/display.c \
     firmware/ssd1306.c \
     firmware/i2c.c \

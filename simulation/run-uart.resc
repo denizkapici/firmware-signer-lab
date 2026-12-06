@@ -7,6 +7,8 @@ machine LoadPlatformDescription $ORIGIN/secure-element.repl
 sysbus LoadBinary $ORIGIN/../firmware/build/blank-16k.bin 0x08008000
 sysbus LoadBinary $ORIGIN/../firmware/build/blank-16k.bin 0x0800C000
 sysbus LoadBinary $ORIGIN/../firmware/build/blank-64k.bin 0x08010000
+sysbus LoadBinary $ORIGIN/../firmware/build/blank-128k.bin 0x08020000
+sysbus LoadBinary $ORIGIN/../firmware/build/blank-128k.bin 0x08040000
 macro reset
 """
     sysbus LoadELF $ORIGIN/../firmware/build/secure-element.elf

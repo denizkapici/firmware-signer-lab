@@ -13,6 +13,7 @@
 #include "display.h"
 #include "encoder.h"
 #include "keystore.h"
+#include "pin_store.h"
 #include "se_protocol.h"
 #include "system.h"
 #include "uart.h"
@@ -30,6 +31,10 @@ int main(void)
 
     systick_init();
     uart_init();
+
+    /* First: a device that reached the PIN attempt limit is wiped
+     * (again, if the power was lost during the wipe). */
+    pin_store_init();
 
     /* keystore_init() reports on the link with INFO/WARN lines; the
      * signer MCU ignores them and asks INFO instead. */
