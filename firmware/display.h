@@ -41,6 +41,10 @@ int display_request(const char *request_id, const char *digest, const char *targ
 /* Shows the outcome of a request: a title and an optional detail line. */
 void display_result(const char *title, const char *detail);
 
+/* Shows up to DISPLAY_LINES lines (null for an empty line), in upper
+ * case. Returns 0 if a display is present but could not be updated. */
+int display_lines(const char *const lines[DISPLAY_LINES]);
+
 /* Output layer, implemented by ssd1306.c (and by the fuzz platform). */
 int display_hardware_init(void);
 int display_hardware_show(const display_text text);

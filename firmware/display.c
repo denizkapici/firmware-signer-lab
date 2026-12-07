@@ -122,3 +122,19 @@ void display_result(const char *title, const char *detail)
     }
     (void)display_hardware_show(text);
 }
+
+int display_lines(const char *const lines[DISPLAY_LINES])
+{
+    display_text text;
+
+    if (!present) {
+        return 1;
+    }
+    clear(text);
+    for (uint32_t line = 0u; line < DISPLAY_LINES; ++line) {
+        if (lines[line] != 0) {
+            put(text, line, lines[line], 0u);
+        }
+    }
+    return display_hardware_show(text);
+}

@@ -42,5 +42,10 @@ SECTIONS
         *(COMMON)
         . = ALIGN(4);
         _ebss = .;
-    } > RAM
+    } > RAM AT > RAM
+    /* AT > RAM: the load address equals the RAM address. Otherwise it
+     * follows .data in flash, and a loader that zero-fills sections at
+     * their load address (Renode's LoadELF does) would overwrite flash
+     * past the code: with the 64 KB Argon2 area of the secure element,
+     * its key store. */
 }

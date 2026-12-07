@@ -58,20 +58,24 @@ VENDOR_SOURCES=(
 )
 
 # compile OUTPUT_DIR "PROJECT SOURCES..." ; sets OBJECTS
+# EXTRA_FLAGS are added for one firmware (see the secure element).
+# BLAKE2_NO_UNROLLING: Monocypher's BLAKE2b (used by Argon2) in about
+# 2 KB instead of 16 KB.
+EXTRA_FLAGS=()
 compile() {
     local output="$1"
     shift
     OBJECTS=()
     for source in "$@"; do
         local object="$output/$(basename "${source%.*}").o"
-        arm-none-eabi-gcc "${COMMON_FLAGS[@]}" "${PROJECT_WARNINGS[@]}" \
+        arm-none-eabi-gcc "${COMMON_FLAGS[@]}" "${EXTRA_FLAGS[@]}" "${PROJECT_WARNINGS[@]}" \
             -c "$source" -o "$object"
         OBJECTS+=("$object")
     done
     for source in "${VENDOR_SOURCES[@]}"; do
         local object="$output/$(basename "${source%.*}").o"
-        arm-none-eabi-gcc "${COMMON_FLAGS[@]}" -Wall -Wextra \
-            -c "$source" -o "$object"
+        arm-none-eabi-gcc "${COMMON_FLAGS[@]}" "${EXTRA_FLAGS[@]}" -Wall -Wextra \
+            -DBLAKE2_NO_UNROLLING -c "$source" -o "$object"
         OBJECTS+=("$object")
     done
 }
@@ -135,7 +139,9 @@ done
 link firmware/app-b.ld test-hang-b
 
 # Secure element firmware (firmware/se/): key store, counter, signing.
+# Its code must fit in 32 KB (flash sectors 0-1): optimised for size.
 mkdir -p "$BUILD/se"
+EXTRA_FLAGS=(-Os)
 compile "$BUILD/se" \
     firmware/startup.s \
     firmware/se/main.c \
@@ -154,6 +160,7 @@ compile "$BUILD/se" \
     firmware/counter.c \
     firmware/signer_crypto.c \
     firmware/runtime.c
+EXTRA_FLAGS=()
 link firmware/se/se.ld secure-element
 
 compile "$BUILD/boot" \
