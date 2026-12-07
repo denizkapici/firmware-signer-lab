@@ -11,14 +11,25 @@
  *   no PIN yet:  SET A PIN -> REPEAT THE PIN -> unlocked
  *   PIN set:     ENTER PIN -> unlocked (or WRONG PIN, or wiped after
  *                PIN_MAX_FAILURES)
+ *   unlocked:    a request to approve (ui_approval_start) shows the
+ *                request and four codes; the person chooses the one the
+ *                host printed -> UI_APPROVED, any other -> UI_REJECTED,
+ *                nothing for UI_APPROVAL_TIMEOUT_MS -> UI_TIMED_OUT.
  *
  * A PIN is entered one digit at a time: turning changes the current
- * digit, pressing accepts it. Accepted digits show as '*'.
+ * digit, pressing accepts it. Accepted digits show as '*'. A code is
+ * chosen the same way: turning moves the '>' marker, pressing chooses.
  */
+
+#define UI_APPROVAL_TIMEOUT_MS 30000u
+#define UI_CHOICES 4u
 
 enum ui_action {
     UI_NONE = 0,
-    UI_RESTART      /* the device was wiped: restart it */
+    UI_RESTART,     /* the device was wiped: restart it */
+    UI_APPROVED,    /* the code the host printed was chosen */
+    UI_REJECTED,    /* another code was chosen */
+    UI_TIMED_OUT    /* no choice in time */
 };
 
 /* After pin_store_init() and display_init(). */
@@ -27,5 +38,21 @@ void ui_init(void);
 enum ui_action ui_event(enum encoder_event event);
 
 int ui_unlocked(void);
+
+/* Shows a request to approve, with `code` (0..9999) among three random
+ * codes at a random place. The strings must stay valid until the
+ * approval ends. Returns 0 (and shows nothing) unless unlocked and idle,
+ * or if the random generator fails. */
+int ui_approval_start(const char *request_id, const char *digest, const char *target,
+                      uint32_t code, uint32_t now);
+
+/* Ends a pending approval (the host cancelled). Returns 0 if none. */
+int ui_approval_cancel(void);
+
+/* Call from the main loop: UI_TIMED_OUT once when an approval expires. */
+enum ui_action ui_poll(uint32_t now);
+
+/* Shows the outcome of an approval until the next one. */
+void ui_show_result(const char *title, const char *detail);
 
 #endif

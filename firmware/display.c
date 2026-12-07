@@ -138,3 +138,44 @@ int display_lines(const char *const lines[DISPLAY_LINES])
     }
     return display_hardware_show(text);
 }
+
+int display_approval(const char *request_id, const char *digest, const char *target,
+                     const uint16_t codes[4], uint32_t selected)
+{
+    display_text text;
+    char title[20] = "APPROVE ID ";
+    char choices[21];
+
+    if (!present) {
+        return 1;
+    }
+    if (length_of(request_id) < 8u || length_of(digest) != 64u) {
+        return 0;
+    }
+
+    for (uint32_t i = 0u; i < 8u; ++i) {
+        title[11u + i] = request_id[i];
+    }
+    title[19] = '\0';
+    /* " 4821 1937>0254 7710": a marker, then the four digits. */
+    for (uint32_t i = 0u; i < 4u; ++i) {
+        uint32_t code = codes[i];
+        choices[5u * i] = i == selected ? '>' : ' ';
+        for (uint32_t digit = 4u; digit != 0u; --digit) {
+            choices[5u * i + digit] = (char)('0' + code % 10u);
+            code /= 10u;
+        }
+    }
+    choices[20] = '\0';
+
+    clear(text);
+    put(text, 0u, title, 0u);
+    put(text, 1u, "TARGET:", 0u);
+    put(text, 2u, target, 0u);
+    put(text, 3u, target, DISPLAY_COLUMNS);
+    put(text, 4u, "DIGEST FIRST/LAST:", 0u);
+    put_groups(text, 5u, digest);
+    put_groups(text, 6u, digest + 48);
+    put(text, 7u, choices, 0u);
+    return display_hardware_show(text);
+}

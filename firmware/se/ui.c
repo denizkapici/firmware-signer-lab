@@ -2,12 +2,14 @@
 
 #include "display.h"
 #include "pin_store.h"
+#include "rng.h"
 
 enum ui_state {
     UI_SET_PIN,
     UI_REPEAT_PIN,
     UI_ENTER_PIN,
-    UI_UNLOCKED
+    UI_UNLOCKED,
+    UI_APPROVE
 };
 
 static enum ui_state state;
@@ -15,6 +17,15 @@ static uint8_t digits[PIN_DIGITS];
 static uint8_t first[PIN_DIGITS];   /* the PIN entered in UI_SET_PIN */
 static uint32_t position;           /* digit being entered */
 static const char *notice;          /* one line about the last attempt */
+
+/* UI_APPROVE: the request (owned by the caller) and the codes. */
+static const char *approval_id;
+static const char *approval_digest;
+static const char *approval_target;
+static uint16_t codes[UI_CHOICES];
+static uint32_t correct;            /* index of the code the host printed */
+static uint32_t selected;
+static uint32_t approval_started;
 
 static void wipe(uint8_t *data, uint32_t size)
 {
@@ -79,6 +90,11 @@ static void show(void)
     char entry[DISPLAY_COLUMNS + 1u];
     char tries[DISPLAY_COLUMNS + 1u];
 
+    if (state == UI_APPROVE) {
+        (void)display_approval(approval_id, approval_digest, approval_target,
+                               codes, selected);
+        return;
+    }
     if (state == UI_UNLOCKED) {
         lines[0] = "SIGNER LAB";
         lines[2] = "READY";
@@ -175,12 +191,24 @@ static enum ui_action complete(void)
         break;
 
     case UI_UNLOCKED:
+    case UI_APPROVE:
     default:
         break;
     }
 
     wipe(digits, sizeof(digits));
     return action;
+}
+
+static enum ui_action choose(void)
+{
+    state = UI_UNLOCKED;
+    if (selected != correct) {
+        show_message("REJECTED", "WRONG CODE");
+        return UI_REJECTED;
+    }
+    /* The caller signs, then shows the outcome (ui_show_result). */
+    return UI_APPROVED;
 }
 
 void ui_init(void)
@@ -196,6 +224,15 @@ enum ui_action ui_event(enum encoder_event event)
     enum ui_action action = UI_NONE;
 
     if (event == ENCODER_NONE || state == UI_UNLOCKED) {
+        return UI_NONE;
+    }
+    if (state == UI_APPROVE) {
+        if (event == ENCODER_PRESS) {
+            return choose();
+        }
+        selected = (selected + (event == ENCODER_CLOCKWISE ? 1u : UI_CHOICES - 1u)) %
+                   UI_CHOICES;
+        show();
         return UI_NONE;
     }
     switch (event) {
@@ -225,4 +262,80 @@ enum ui_action ui_event(enum encoder_event event)
 int ui_unlocked(void)
 {
     return state == UI_UNLOCKED;
+}
+
+static int code_taken(uint32_t value, uint32_t filled)
+{
+    for (uint32_t i = 0u; i < UI_CHOICES; ++i) {
+        if (((filled >> i) & 1u) != 0u && codes[i] == value) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int ui_approval_start(const char *request_id, const char *digest, const char *target,
+                      uint32_t code, uint32_t now)
+{
+    uint8_t random[2];
+    uint32_t filled;
+
+    if (state != UI_UNLOCKED || code > 9999u || !rng_init() ||
+        !rng_fill(random, 1u)) {
+        return 0;
+    }
+    /* The host's code at a random place, three other random codes. */
+    correct = random[0] % UI_CHOICES;
+    codes[correct] = (uint16_t)code;
+    filled = 1u << correct;
+    for (uint32_t i = 0u; i < UI_CHOICES; ++i) {
+        uint32_t value;
+
+        if (i == correct) {
+            continue;
+        }
+        do {
+            if (!rng_fill(random, sizeof(random))) {
+                return 0;
+            }
+            value = (((uint32_t)random[0] << 8) | random[1]) % 10000u;
+        } while (code_taken(value, filled));
+        codes[i] = (uint16_t)value;
+        filled |= 1u << i;
+    }
+
+    approval_id = request_id;
+    approval_digest = digest;
+    approval_target = target;
+    selected = 0u;
+    approval_started = now;
+    state = UI_APPROVE;
+    show();
+    return 1;
+}
+
+int ui_approval_cancel(void)
+{
+    if (state != UI_APPROVE) {
+        return 0;
+    }
+    state = UI_UNLOCKED;
+    show_message("CANCELLED", 0);
+    return 1;
+}
+
+enum ui_action ui_poll(uint32_t now)
+{
+    if (state == UI_APPROVE &&
+        (uint32_t)(now - approval_started) >= UI_APPROVAL_TIMEOUT_MS) {
+        state = UI_UNLOCKED;
+        show_message("TIMED OUT", 0);
+        return UI_TIMED_OUT;
+    }
+    return UI_NONE;
+}
+
+void ui_show_result(const char *title, const char *detail)
+{
+    show_message(title, detail);
 }

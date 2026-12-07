@@ -41,6 +41,13 @@ int display_request(const char *request_id, const char *digest, const char *targ
 /* Shows the outcome of a request: a title and an optional detail line. */
 void display_result(const char *title, const char *detail);
 
+/* The secure element's approval screen: the request as display_request()
+ * shows it, with the four codes to choose from on the last line instead
+ * of the ID (which moves to the title). `selected` is marked with '>'.
+ * Returns 0 if a display is present but could not be updated. */
+int display_approval(const char *request_id, const char *digest, const char *target,
+                     const uint16_t codes[4], uint32_t selected);
+
 /* Shows up to DISPLAY_LINES lines (null for an empty line), in upper
  * case. Returns 0 if a display is present but could not be updated. */
 int display_lines(const char *const lines[DISPLAY_LINES]);
