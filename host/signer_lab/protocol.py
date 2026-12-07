@@ -14,6 +14,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 PROTOCOL = "SIGNER-LAB-V3"
+CODE_PROTOCOL = "SIGNER-LAB-CODE-V1"
 MAX_EXPIRY = 2**53 - 1
 MAX_COUNTER = 0xFFFFFFFE
 
@@ -93,6 +94,18 @@ def display_lines(request_id, digest, target):
         _groups(digest[48:]),
         "ID " + request_id[:8].upper(),
     ]
+
+
+def confirmation_code(request_id, digest, target, expires_at):
+    """The 4-digit code the host prints for a request (as text, "0042").
+
+    The secure element computes the same code from the request it was
+    given (firmware/signer_crypto.c) and shows it among three random ones:
+    the person approves by choosing the code the host printed.
+    """
+    fields = encoded_fields(request_id, digest, target, expires_at)
+    digest_bytes = hashlib.sha512(f"{CODE_PROTOCOL} {fields}".encode("ascii")).digest()
+    return f"{int.from_bytes(digest_bytes[:4], 'big') % 10000:04d}"
 
 
 def approval_message(request_id, digest, target, expires_at, counter):

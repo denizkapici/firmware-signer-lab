@@ -27,6 +27,14 @@ class EncodingTests(unittest.TestCase):
         )
         self.assertEqual(protocol.approval_message(**self.fields, counter=42), expected)
 
+    def test_confirmation_code(self):
+        # Fixed values: the firmware computes the same codes
+        # (tests/test_crypto_c.py), so the format must not change.
+        self.assertEqual(protocol.confirmation_code(**self.fields), "0096")
+        self.assertEqual(
+            protocol.confirmation_code(**{**self.fields, "target": "production"}), "0544"
+        )
+
     def test_every_bound_field_changes_the_message(self):
         original = protocol.approval_message(**self.fields, counter=1)
         for name, value in (

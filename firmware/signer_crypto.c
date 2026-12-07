@@ -144,3 +144,35 @@ int signer_sign_approval(
     crypto_wipe(message, sizeof(message));
     return 1;
 }
+
+int32_t signer_confirmation_code(
+    const char *request_id,
+    const char *digest,
+    const char *target,
+    const char *expires_at)
+{
+    static const char prefix[] = "SIGNER-LAB-CODE-V1";
+    const char *fields[] = {prefix, request_id, digest, target, expires_at};
+    uint8_t message[192];
+    uint8_t hash[64];
+    size_t position = 0u;
+    uint32_t value;
+
+    if (!signer_validate_request(request_id, digest, target, expires_at)) {
+        return -1;
+    }
+    /* At most 18 + 1 + 32 + 1 + 64 + 1 + 32 + 1 + 16 = 166 bytes. */
+    for (size_t field = 0u; field < 5u; ++field) {
+        if (field != 0u) {
+            message[position++] = (uint8_t)' ';
+        }
+        for (size_t i = 0u; fields[field][i] != '\0'; ++i) {
+            message[position++] = (uint8_t)fields[field][i];
+        }
+    }
+
+    crypto_sha512(hash, message, position);
+    value = ((uint32_t)hash[0] << 24) | ((uint32_t)hash[1] << 16) |
+            ((uint32_t)hash[2] << 8) | (uint32_t)hash[3];
+    return (int32_t)(value % 10000u);
+}
