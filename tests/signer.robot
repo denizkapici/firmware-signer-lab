@@ -111,6 +111,37 @@ Secure Element Display Should Show
     ...    expect    ${frame}    @{expected}
     Should Be Equal As Integers    ${result.rc}    0    ${result.stdout}${result.stderr}
 
+PIN Entry Should Show
+    [Documentation]    The secure element's PIN entry screen, all 8 lines.
+    [Arguments]    ${title}    ${entry}    ${notice}=${EMPTY}    ${tries}=${EMPTY}
+    Secure Element Display Should Show    ${title}    ${EMPTY}    ${entry}    ${EMPTY}
+    ...    ${notice}    ${tries}    TURN: CHANGE DIGIT    PRESS: NEXT DIGIT
+
+Run Then Check PIN Entry
+    [Documentation]    Lets the emulation run (Argon2 takes a while), then checks.
+    [Arguments]    ${title}    ${entry}    ${notice}=${EMPTY}    ${tries}=${EMPTY}
+    Execute Command    emulation RunFor "0.100"
+    PIN Entry Should Show    ${title}    ${entry}    ${notice}    ${tries}
+
+Run Then Check Secure Element Display
+    [Arguments]    @{expected}
+    Execute Command    emulation RunFor "0.100"
+    Secure Element Display Should Show    @{expected}
+
+Secure Element Should Become Unlocked
+    Wait Until Keyword Succeeds    100x    0s    Run Then Check Secure Element Display
+    ...    SIGNER LAB    ${EMPTY}    READY    ${EMPTY}    UNLOCKED
+
+Set PIN On Secure Element
+    [Arguments]    ${pin}
+    Enter PIN On Secure Element    ${pin}
+    Enter PIN On Secure Element    ${pin}
+    Secure Element Should Become Unlocked
+
+Power Cycle Until Signer Started
+    Power Cycle
+    Wait For Line On Uart    ^Signer firmware started$    treatAsRegex=true
+
 Display Should Show Request
     [Arguments]    ${request_id}    ${digest}    ${target}
     ${frame}=    Execute Command    sysbus.i2c1.oled Frame
@@ -449,10 +480,69 @@ Display Should Show Ready After Start
     Should Contain    ${on}    True
     Display Should Show    SIGNER LAB    ${EMPTY}    READY
 
-Secure Element Display Should Show Ready After Start
+Secure Element Asks For A New PIN After Start
     ${on}=    On Secure Element    sysbus.i2c1.oled DisplayOn
     Should Contain    ${on}    True
-    Secure Element Display Should Show    SIGNER LAB    ${EMPTY}    READY
+    PIN Entry Should Show    SET A PIN    PIN: 0 _ _ _ _ _
+
+Encoder Changes And Accepts PIN Digits
+    Turn Encoder Clockwise    3
+    PIN Entry Should Show    SET A PIN    PIN: 3 _ _ _ _ _
+    Turn Encoder Counterclockwise
+    PIN Entry Should Show    SET A PIN    PIN: 2 _ _ _ _ _
+    Press Encoder
+    PIN Entry Should Show    SET A PIN    PIN: * 0 _ _ _ _
+    Turn Encoder Counterclockwise
+    PIN Entry Should Show    SET A PIN    PIN: * 9 _ _ _ _
+
+PIN Is Set Twice With The Encoder And Asked After A Power Cycle
+    Enter PIN On Secure Element    135790
+    PIN Entry Should Show    REPEAT THE PIN    PIN: 0 _ _ _ _ _
+    Enter PIN On Secure Element    135790
+    Secure Element Should Become Unlocked
+    Power Cycle Until Signer Started
+    PIN Entry Should Show    ENTER PIN    PIN: 0 _ _ _ _ _    tries=10 TRIES LEFT
+    Enter PIN On Secure Element    135790
+    Secure Element Should Become Unlocked
+
+Different PINs Are Not Set
+    Enter PIN On Secure Element    111111
+    Enter PIN On Secure Element    222222
+    PIN Entry Should Show    SET A PIN    PIN: 0 _ _ _ _ _    notice=PINS DIFFER
+    Secure Element Flash Word Should Be    0x08020000    0xFFFFFFFF
+
+Wrong PIN Is Counted Before A Power Cycle Can Undo It
+    Set PIN On Secure Element    246802
+    Power Cycle Until Signer Started
+    Enter PIN On Secure Element    000000
+    Wait Until Keyword Succeeds    100x    0s    Run Then Check PIN Entry
+    ...    ENTER PIN    PIN: 0 _ _ _ _ _    notice=WRONG PIN    tries=9 TRIES LEFT
+    Power Cycle Until Signer Started
+    PIN Entry Should Show    ENTER PIN    PIN: 0 _ _ _ _ _    tries=9 TRIES LEFT
+    Enter PIN On Secure Element    246802
+    Secure Element Should Become Unlocked
+    Power Cycle Until Signer Started
+    PIN Entry Should Show    ENTER PIN    PIN: 0 _ _ _ _ _    tries=10 TRIES LEFT
+
+Ten Wrong PINs Erase The Key
+    Set PIN On Secure Element    246802
+    ${key}=    On Secure Element    sysbus ReadDoubleWord 0x0800C010
+    Power Cycle Until Signer Started
+    FOR    ${attempt}    IN RANGE    1    10
+        ${left}=    Evaluate    10 - ${attempt}
+        ${tries}=    Set Variable If    ${left} == 1    1 TRY LEFT    ${left} TRIES LEFT
+        Enter PIN On Secure Element    000000
+        Wait Until Keyword Succeeds    100x    0s    Run Then Check PIN Entry
+        ...    ENTER PIN    PIN: 0 _ _ _ _ _    notice=WRONG PIN    tries=${tries}
+    END
+    Enter PIN On Secure Element    000000
+    # The secure element erases the key and the PIN and restarts: it
+    # generates a new key and asks for a new PIN.
+    Wait Until Keyword Succeeds    100x    0s    Run Then Check PIN Entry
+    ...    SET A PIN    PIN: 0 _ _ _ _ _
+    ${new_key}=    On Secure Element    sysbus ReadDoubleWord 0x0800C010
+    Should Not Be Equal    ${key.strip()}    ${new_key.strip()}
+    Secure Element Flash Word Should Be    0x08020000    0xFFFFFFFF
 
 Pending Request Should Be Shown Before It Can Be Approved
     Send Command And Expect    REQUEST3 ${FIELDS_B}    PENDING3 ${FIELDS_B}

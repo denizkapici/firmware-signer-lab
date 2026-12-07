@@ -17,6 +17,7 @@
 #include "se_protocol.h"
 #include "system.h"
 #include "uart.h"
+#include "ui.h"
 
 int main(void);
 
@@ -44,16 +45,19 @@ int main(void)
     (void)counter_init();
     se_protocol_init(state, generated);
     encoder_init(system_milliseconds);
-    if (display_init()) {
-        display_idle();
-    }
+    (void)display_init();
+    ui_init();
 
     for (;;) {
         uint8_t byte;
 
         /* Read before the UART, so the encoder is polled even when no
-         * byte arrives. The events are used from step 5 on. */
-        (void)encoder_poll(system_milliseconds);
+         * byte arrives. */
+        if (ui_event(encoder_poll(system_milliseconds)) == UI_RESTART) {
+            SCB_AIRCR = SCB_AIRCR_SYSRESET;
+            for (;;) {
+            }
+        }
 
         if (!uart_read_byte(&byte)) {
             continue;

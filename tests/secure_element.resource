@@ -48,3 +48,44 @@ Secure Element Flash Word Should Be
     [Arguments]    ${address}    ${expected}
     ${word}=    On Secure Element    sysbus ReadDoubleWord ${address}
     Should Be Equal As Integers    ${word.strip()}    ${expected}
+
+Set Encoder Contact
+    [Documentation]    encoderA, encoderB or encoderSwitch: Press closes the
+    ...                contact (the pin reads 0), Release opens it.
+    [Arguments]    ${contact}    ${action}
+    On Secure Element    sysbus.gpioPortB.${contact} ${action}
+    Execute Command    emulation RunFor "0.002"
+
+Turn Encoder Clockwise
+    [Documentation]    One detent: A and B go 11 -> 01 -> 00 -> 10 -> 11.
+    [Arguments]    ${clicks}=1
+    FOR    ${click}    IN RANGE    ${clicks}
+        Set Encoder Contact    encoderA    Press
+        Set Encoder Contact    encoderB    Press
+        Set Encoder Contact    encoderA    Release
+        Set Encoder Contact    encoderB    Release
+    END
+
+Turn Encoder Counterclockwise
+    [Arguments]    ${clicks}=1
+    FOR    ${click}    IN RANGE    ${clicks}
+        Set Encoder Contact    encoderB    Press
+        Set Encoder Contact    encoderA    Press
+        Set Encoder Contact    encoderB    Release
+        Set Encoder Contact    encoderA    Release
+    END
+
+Press Encoder
+    On Secure Element    sysbus.gpioPortB.encoderSwitch Press
+    Execute Command    emulation RunFor "0.050"
+    On Secure Element    sysbus.gpioPortB.encoderSwitch Release
+    Execute Command    emulation RunFor "0.050"
+
+Enter PIN On Secure Element
+    [Documentation]    Each digit starts at 0: turn to it, then press.
+    [Arguments]    ${pin}
+    ${digits}=    Evaluate    [int(digit) for digit in $pin]
+    FOR    ${digit}    IN    @{digits}
+        Turn Encoder Clockwise    ${digit}
+        Press Encoder
+    END
