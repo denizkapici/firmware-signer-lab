@@ -46,7 +46,7 @@ int main(void)
     se_protocol_init(state, generated);
     encoder_init(system_milliseconds);
     (void)display_init();
-    ui_init();
+    ui_init(system_milliseconds);
 
     for (;;) {
         uint8_t byte;
@@ -55,7 +55,7 @@ int main(void)
 
         /* Read before the UART, so the encoder is polled even when no
          * byte arrives. */
-        action = ui_event(encoder_poll(system_milliseconds));
+        action = ui_event(encoder_poll(system_milliseconds), system_milliseconds);
         if (action == UI_NONE) {
             action = ui_poll(system_milliseconds);
         }

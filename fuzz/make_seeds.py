@@ -206,6 +206,11 @@ def ui_seeds():
         "bouncy-encoder": b"\x01" + bouncy * 3 + press + pin + request + bouncy + press,
         "switch-held-at-start": b"\x01" + b"\x03" + press + wait_25ms + pin,
         "bad-code": unlocked + b"\xf3\x27\x10" + request + choose,
+        "idle-lock": unlocked + wait_31s * 10 + request + pin + request + choose,
+        # A choice at the moment the approval times out, then a long stall:
+        # the idle time counts from the press, not from the next poll.
+        "idle-lock-after-press": unlocked + b"\x12" + request + wait_31s * 11,
+        "activity-keeps-unlocked": unlocked + (wait_31s * 9 + cw) * 3 + request + choose,
     }
 
 

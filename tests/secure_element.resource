@@ -64,6 +64,17 @@ Power Cycle
     Execute Command    machine Reset
     Start Emulation
 
+Advance Secure Element Clock
+    [Documentation]    Moves the secure element's millisecond clock (the
+    ...                firmware's system_milliseconds) forward at once, so a
+    ...                test does not have to simulate minutes of idling.
+    [Arguments]    ${milliseconds}
+    ${address}=    On Secure Element    sysbus GetSymbolAddress "system_milliseconds"
+    ${now}=    On Secure Element    sysbus ReadDoubleWord ${address.strip()}
+    ${later}=    Evaluate    (int($now.strip(), 0) + int($milliseconds)) & 0xFFFFFFFF
+    On Secure Element    sysbus WriteDoubleWord ${address.strip()} ${later}
+    Execute Command    emulation RunFor "0.010"
+
 Secure Element Flash Word Should Be
     [Arguments]    ${address}    ${expected}
     ${word}=    On Secure Element    sysbus ReadDoubleWord ${address}

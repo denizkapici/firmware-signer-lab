@@ -11,6 +11,8 @@
  *   no PIN yet:  SET A PIN -> REPEAT THE PIN -> unlocked
  *   PIN set:     ENTER PIN -> unlocked (or WRONG PIN, or wiped after
  *                PIN_MAX_FAILURES)
+ *   unlocked:    nothing for UI_IDLE_LOCK_MS (no turn, no press, no
+ *                approval) -> ENTER PIN again
  *   unlocked:    a request to approve (ui_approval_start) shows the
  *                request and four codes; the person chooses the one the
  *                host printed -> UI_APPROVED, any other -> UI_REJECTED,
@@ -25,6 +27,7 @@
  */
 
 #define UI_APPROVAL_TIMEOUT_MS 30000u
+#define UI_IDLE_LOCK_MS        300000u   /* 5 minutes */
 #define UI_CHOICES 4u
 
 enum ui_action {
@@ -35,10 +38,11 @@ enum ui_action {
     UI_TIMED_OUT    /* no choice in time */
 };
 
-/* After pin_store_init() and display_init(). */
-void ui_init(void);
+/* After pin_store_init() and display_init(). `now`: milliseconds, as
+ * for ui_poll(). */
+void ui_init(uint32_t now);
 
-enum ui_action ui_event(enum encoder_event event);
+enum ui_action ui_event(enum encoder_event event, uint32_t now);
 
 int ui_unlocked(void);
 
@@ -50,9 +54,10 @@ int ui_approval_start(const char *request_id, const char *digest, const char *ta
                       uint32_t code, uint32_t now);
 
 /* Ends a pending approval (the host cancelled). Returns 0 if none. */
-int ui_approval_cancel(void);
+int ui_approval_cancel(uint32_t now);
 
-/* Call from the main loop: UI_TIMED_OUT once when an approval expires. */
+/* Call from the main loop: UI_TIMED_OUT once when an approval expires.
+ * Also locks the device after UI_IDLE_LOCK_MS without activity. */
 enum ui_action ui_poll(uint32_t now);
 
 /* Shows the outcome of an approval until the next one. */

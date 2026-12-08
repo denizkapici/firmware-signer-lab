@@ -27,6 +27,10 @@ static uint32_t correct;            /* index of the code the host printed */
 static uint32_t selected;
 static uint32_t approval_started;
 
+/* Idle lock: when someone last did something (a turn, a press, the
+ * start or end of an approval). */
+static uint32_t last_active;
+
 static void wipe(uint8_t *data, uint32_t size)
 {
     volatile uint8_t *bytes = data;
@@ -206,18 +210,22 @@ static enum ui_action choose(void)
     return UI_APPROVED;
 }
 
-void ui_init(void)
+void ui_init(uint32_t now)
 {
+    last_active = now;
     notice = 0;
     wipe(first, sizeof(first));
     start_entry(pin_store_is_set() ? UI_ENTER_PIN : UI_SET_PIN);
     show();
 }
 
-enum ui_action ui_event(enum encoder_event event)
+enum ui_action ui_event(enum encoder_event event, uint32_t now)
 {
     enum ui_action action = UI_NONE;
 
+    if (event != ENCODER_NONE) {
+        last_active = now;    /* someone is at the device */
+    }
     if (event == ENCODER_NONE || state == UI_UNLOCKED) {
         return UI_NONE;
     }
@@ -316,16 +324,18 @@ int ui_approval_start(const char *request_id, const char *digest, const char *ta
     approval_digest = digest;
     approval_target = target;
     approval_started = now;
+    last_active = now;
     state = UI_APPROVE;
     return 1;
 }
 
-int ui_approval_cancel(void)
+int ui_approval_cancel(uint32_t now)
 {
     if (state != UI_APPROVE) {
         return 0;
     }
     state = UI_UNLOCKED;
+    last_active = now;
     show_message("CANCELLED", 0);
     return 1;
 }
@@ -335,8 +345,16 @@ enum ui_action ui_poll(uint32_t now)
     if (state == UI_APPROVE &&
         (uint32_t)(now - approval_started) >= UI_APPROVAL_TIMEOUT_MS) {
         state = UI_UNLOCKED;
+        last_active = now;
         show_message("TIMED OUT", 0);
         return UI_TIMED_OUT;
+    }
+    /* Nobody at the device for a while: ask for the PIN again, so a device
+     * left unlocked cannot be used by someone else (threat T6a). */
+    if (state == UI_UNLOCKED && (uint32_t)(now - last_active) >= UI_IDLE_LOCK_MS) {
+        notice = "LOCKED AFTER 5 MIN";
+        start_entry(UI_ENTER_PIN);
+        show();
     }
     return UI_NONE;
 }

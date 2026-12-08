@@ -61,8 +61,9 @@ int ui_approval_start(const char *request_id, const char *digest, const char *ta
     return 1;
 }
 
-int ui_approval_cancel(void)
+int ui_approval_cancel(uint32_t now)
 {
+    (void)now;
     if (!approving) {
         return 0;
     }

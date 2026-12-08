@@ -174,9 +174,9 @@ static void request_approval(struct output *out, char *fields[], uint32_t now)
     put(out, "PENDING");
 }
 
-static void cancel(struct output *out)
+static void cancel(struct output *out, uint32_t now)
 {
-    if (!pending || !ui_approval_cancel()) {
+    if (!pending || !ui_approval_cancel(now)) {
         put(out, "ERR NOT_PENDING");
         return;
     }
@@ -278,7 +278,7 @@ void se_handle(const char *line, char *reply, uint32_t reply_size, uint32_t now)
             put(&out, "ERR INVALID_REQUEST");
         }
     } else if (count == 1u && text_equal(fields[0], "CANCEL")) {
-        cancel(&out);
+        cancel(&out, now);
     } else {
         put(&out, "ERR UNKNOWN_COMMAND");
     }
