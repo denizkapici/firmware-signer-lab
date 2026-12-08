@@ -35,7 +35,7 @@ without the real user interface, `fuzz/ui_stub.c` plays that person.
 | `fuzz_secure_element` | `se/se_protocol.c` with `keystore.c`, `counter.c`, `signer_crypto.c` (the secure element), and `secure_element.c` (the signer MCU's client) | Every reply of the secure element is one printable line of a known kind. No `SIG` unless the person chose the host's code for that request (there is no command that signs); every `SIG` verifies with the stored key over exactly the requested fields, with a counter larger than any before and already in flash. The client, given hostile replies, never accepts a signature that does not verify or a counter that does not increase. |
 | `fuzz_image` | `boot/image.c`, the bootloader's image check | An accepted image has exactly the signature the key holder makes for it (no bypass), a valid size, a stack pointer in RAM and an entry point inside the image. Reads past the slot are caught by AddressSanitizer. |
 | `fuzz_flash_logs` | `counter.c`, `bootstate.c`, `keystore.c` on arbitrary old flash contents, with flash errors and power cuts | The counter never returns a value twice, also across resets and power cuts. A stored boot state is read back after a reset (or, after failed stores, one of those). A loaded boot state is always in range. An existing key store is never replaced; a READY key store holds a matching key pair. |
-| `fuzz_ui` | `se/ui.c`, `se/encoder.c`, `se/pin_store.c` and `display.c`: the secure element's user interface, driven through the encoder's pins (with contact bounce) and the clock, with display and RNG failures and restarts | The device unlocks only with the stored PIN (or the same new PIN twice) and then accepts it; the 10th wrong PIN in a row wipes the key store and the PIN, never earlier; the PIN line shows at most one digit. An approval starts only when everything works, and the screen then shows exactly the request and four different codes including the host's. The outcome of a press is what the screen showed: approved only if the marker was on the host's code, rejected only if it was on another. An approval ends after 30 s; the device never locks again by itself. |
+| `fuzz_ui` | `se/ui.c`, `se/encoder.c`, `se/pin_store.c` and `display.c`: the secure element's user interface, driven through the encoder's pins (with contact bounce) and the clock, with display and RNG failures and restarts | The device unlocks only with the stored PIN (or the same new PIN twice) and then accepts it; the 10th wrong PIN in a row wipes the key store and the PIN, never earlier; the PIN line shows at most one digit. An approval starts only when everything works, and the screen then shows exactly the request and four different codes including the host's. The outcome of a press is what the screen showed: approved only if the marker was on the host's code, rejected only if it was on another. An approval ends after 30 s. An unlocked device asks for the PIN again exactly when nothing happened for 5 minutes, never earlier (v0.12). |
 | `fuzz_pin_store` | `se/pin_store.c`, the secure element's PIN store, with flash errors and power cuts (Argon2 at a lower cost than on the device) | A check result is never returned before its attempt is in flash: the stored failures, also after a reboot, are never below the wrong results since the last correct PIN. At most nine `PIN_WRONG` in a row; the next wrong PIN wipes. The PIN record never disappears while the key store still holds data. The correct PIN is accepted whenever no fault is armed; an invalid PIN changes nothing; a PIN cannot be set twice. Rotation to the second sector keeps the failures. |
 
 `fuzz_protocol` input bytes are UART bytes, except `0xF8` (the secure
@@ -100,6 +100,12 @@ replayed on every run, so the bug cannot come back unnoticed.
   approval as rejected. Regression input:
   `fuzz/corpus/fuzz_ui/display-fails-while-choosing`; Renode test
   *Display Failure During An Approval Should Reject The Request*.
+- **Idle time counted from the wrong moment** (`fuzz_ui`, while developing
+  the idle lock of v0.12, before it was released). The first version
+  noted activity at the next `ui_poll()` call rather than when it
+  happened: if the main loop stalled after a press, the five minutes
+  started late. `ui_event()` now takes the time. Seed input
+  `idle-lock-after-press` in `fuzz/make_seeds.py`.
 
 ## Limits
 

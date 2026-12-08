@@ -142,15 +142,33 @@ Renode and CI. Threat numbers refer to [threat-model.md](threat-model.md).
   approval, the selection moved while the screen kept the old marker, so
   a press could approve while the screen showed another code.
 - Known limits: the code is not a cryptographic binding (the digest on
-  the screen is); no idle lock yet.
+  the screen is); the idle lock came in v0.12.
+
+## 4e. M-of-N approval — done (v0.12) (T13, T14, T6a)
+
+- A JSON policy names the enrolled devices and, for each target, which of
+  them may approve and how many must; unknown targets are refused. It is
+  parsed strictly and identified by its SHA-256 ([m-of-n.md](m-of-n.md)).
+- `request --out` writes the operation for the approvers; each approves
+  with `approve --operation` on their own device (a receipt, nothing
+  consumed); `accept --policy` checks every signature, counter and the
+  policy and consumes the operation once, in one transaction, writing a
+  quorum receipt that `verify --policy` checks offline. No firmware
+  change: every device signs the same operation with its own key.
+- New database schema (operations, and one approval row per device).
+- Renode: two complete simulated boards with their own secure elements
+  and keys; one device is refused for production, both are accepted once.
+- The secure element locks again after 5 minutes without activity; its
+  Renode tests move the secure element's clock instead of waiting.
+- Changed from the plan: release checks still use the GitHub review
+  gate; checking approvals at deployment is the next step (v0.13).
 
 ## Plan (one version per step)
 
-- **v0.12 M-of-N approval:** a host policy names the devices that may
-  approve each target and how many must; release and deploy checks
-  refuse approvals that do not meet it.
 - **v0.13 Deployment gate:** a GitHub Actions step that waits for an
-  approval from the device before deploying (self-hosted runner).
+  approval from the devices before deploying (self-hosted runner), and a
+  deployment target that checks the quorum receipt against its own copy
+  of the policy.
 - **v0.14 Transparency log:** every approval is appended to a Merkle
   log; deployment refuses signatures that are not in it.
 - **v0.15 Attestation and fault injection:** the secure element signs

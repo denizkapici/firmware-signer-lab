@@ -9,12 +9,14 @@ the code the host printed, and a host client that turns that signature
 into a single-use deployment approval. Developed and tested entirely in
 simulation (Renode) and CI.
 
-> **Status: lab project (v0.11).** A secure element (a second MCU)
+> **Status: lab project (v0.12).** A secure element (a second MCU)
 > generates the device's Ed25519 key on first boot from the hardware RNG,
 > keeps it and only ever reveals the public key; the signer MCU that talks
 > to the host never holds it. The secure element also has the display, the
 > encoder and a 6-digit PIN (Argon2, key erased after 10 wrong PINs), and
-> no command that signs: only a person at its screen can approve. Every
+> no command that signs: only a person at its screen can approve; it
+> locks again after 5 idle minutes. A policy can require several devices
+> for a target (M-of-N, for example two of three for production). Every
 > signature carries a monotonic counter stored in the secure element's
 > flash. A
 > secure bootloader starts only firmware signed with the release key, and
@@ -22,7 +24,7 @@ simulation (Renode) and CI.
 > are signed (minisign-compatible) after a reviewer approves them, with
 > build provenance. In simulation the secure element is an ordinary STM32,
 > so protect a real board with read-out protection; see
-> [trusted UI](docs/trusted-ui.md), [secure element](docs/secure-element.md), [key management](docs/key-management.md), the
+> [trusted UI](docs/trusted-ui.md), [M-of-N](docs/m-of-n.md), [secure element](docs/secure-element.md), [key management](docs/key-management.md), the
 > [threat model](docs/threat-model.md) and the [roadmap](docs/roadmap.md).
 
 ## How it works
@@ -55,6 +57,10 @@ also across restarts and concurrent processes, and never accepts an
 approval older than the newest one it has seen from that device. A
 receipt can be verified offline later.
 
+With a policy, the same operation goes to several approvers, each with
+their own device; the host accepts it only when enough different devices
+of the target's approvers signed it ([M-of-N](docs/m-of-n.md)).
+
 ## What is in the repository
 
 | Part | Contents |
@@ -62,10 +68,10 @@ receipt can be verified offline later.
 | [`hardware/`](hardware/) | KiCad 10 project (revision A): STM32F407VGT6 (LQFP-100), AP2112K-3.3 regulator, SWD, UART header, reset and approve buttons, status LED. 2-layer, 60 × 50 mm, ERC/DRC clean. The secure element, its display and encoder are not in it yet (revision B); the approve button is no longer used by the firmware. |
 | [`firmware/`](firmware/) | C11 and Thumb-2 assembly, no HAL or libc. Secure element firmware ([`firmware/se/`](firmware/se/)): key store, counter, signing, PIN store, rotary encoder and the approval display (SSD1306 OLED over I2C) on a second MCU. Secure bootloader ([`firmware/boot/`](firmware/boot/)) with A/B slots, trial boot, rollback and anti-rollback. Application: startup and full vector table, interrupt-driven UARTs with ring buffers (host and secure element), approval state machine, hardware RNG and flash drivers, on-device key generation and key store, wear-levelled monotonic counter in flash, fault reporting, watchdog, Ed25519 (and Argon2i in the secure element) via vendored [Monocypher](https://monocypher.org) 4.0.3. |
 | [`simulation/`](simulation/) | Renode platform matching the board's pins (UART4, PD12 LED, USART3 to the secure element, which is a second simulated MCU with the I2C1 display and the encoder on PB12–PB14), with a C# model of the SSD1306 display ([`SSD1306.cs`](simulation/SSD1306.cs)). |
-| [`host/signer_lab/`](host/signer_lab/) | Python client: V3 protocol, PTY/serial transport, receipts, SQLite single-use store with per-device counter tracking, CLI. |
+| [`host/signer_lab/`](host/signer_lab/) | Python client: V3 protocol, PTY/serial transport, receipts, approval policies (M-of-N), SQLite single-use store with per-device counter tracking, CLI. |
 | [`fuzz/`](fuzz/) | libFuzzer targets with ASan/UBSan for the command handling, the secure element and its client, its PIN store and user interface, the bootloader's image check and the flash logs, on the unchanged firmware sources with simulated flash and fault injection ([fuzzing](docs/fuzzing.md)). |
-| [`tests/`](tests/) | 149 Python unit tests (including the bootloader's C verifier and the approval screen built for the host); 69 Robot Framework tests in Renode, with the signer MCU and the secure element as two machines (PIN entry, lockout and wipe, approval by choosing the code, screen contents, display failures, secure boot accept/reject paths, A/B update, rollback and downgrade refusal, firmware behaviour, key generation and persistence, counter persistence, rotation and torn writes, end-to-end host ↔ firmware, Ed25519 on Cortex-M4). |
-| [`docs/`](docs/) | [Protocol](docs/protocol.md), [trusted UI](docs/trusted-ui.md), [secure boot](docs/secure-boot.md), [secure element](docs/secure-element.md), [releases](docs/release.md), [fuzzing](docs/fuzzing.md), [key management](docs/key-management.md), [threat model](docs/threat-model.md), [roadmap](docs/roadmap.md). |
+| [`tests/`](tests/) | 179 Python unit tests (including the bootloader's C verifier, the approval screen built for the host, the policy parser and M-of-N acceptance); 72 Robot Framework tests in Renode, with the signer MCU and the secure element as two machines, and two complete boards for M-of-N (PIN entry, lockout, idle lock and wipe, approval by choosing the code, screen contents, display failures, secure boot accept/reject paths, A/B update, rollback and downgrade refusal, firmware behaviour, key generation and persistence, counter persistence, rotation and torn writes, end-to-end host ↔ firmware, Ed25519 on Cortex-M4). |
+| [`docs/`](docs/) | [Protocol](docs/protocol.md), [trusted UI](docs/trusted-ui.md), [M-of-N](docs/m-of-n.md), [secure boot](docs/secure-boot.md), [secure element](docs/secure-element.md), [releases](docs/release.md), [fuzzing](docs/fuzzing.md), [key management](docs/key-management.md), [threat model](docs/threat-model.md), [roadmap](docs/roadmap.md). |
 
 ## Quick start
 
@@ -184,7 +190,11 @@ Actions are pinned to commit SHAs and kept up to date by Dependabot.
   digest digits; the person must compare them with the host's lines,
   and against a compromised host with an independent record (threat T5).
   The 4-digit confirmation code makes the person look at both, but is not
-  a cryptographic binding. An unlocked device stays unlocked until reset.
+  a cryptographic binding.
+- M-of-N (v0.12) is enforced by the host that accepts the approvals: the
+  policy, the database and that host are trusted together (threats T7,
+  T14). A deployment target that checks the quorum receipt itself is the
+  next step (v0.13).
 - Single use and the counter high-water mark are both kept in the host
   database; rolling it back re-opens approvals (threat T7). The device
   counter makes such a rollback visible but does not prevent it.

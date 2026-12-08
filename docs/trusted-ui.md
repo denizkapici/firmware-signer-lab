@@ -59,7 +59,14 @@ Turning changes the current digit, pressing accepts it. Accepted digits
 show as `*`, so at most one digit of the PIN is ever on the screen. After
 the sixth digit the device saves the PIN (`SAVING PIN`) or checks it
 (`CHECKING PIN`); both take a moment because of Argon2. Then it shows
-`SIGNER LAB / READY / UNLOCKED` and accepts requests until it is reset.
+`SIGNER LAB / READY / UNLOCKED` and accepts requests.
+
+**Idle lock (v0.12):** after 5 minutes without a turn, a press or an
+approval (`UI_IDLE_LOCK_MS`), the secure element asks for the PIN again
+(`ENTER PIN`, `LOCKED AFTER 5 MIN`). Requests are refused with `ERR
+LOCKED` until the PIN is entered. An approval in progress is never
+interrupted; its end (approved, rejected, timed out or cancelled) counts
+as activity.
 
 The PIN is entered on the secure element itself: it never passes through
 the signer MCU or the host. Until it is entered, the secure element
@@ -224,4 +231,3 @@ On a new device, `runMacro $press` twelve times sets the PIN `000000`
   makes guessing the PIN from a read-out hash slower, not impossible: a
   6-digit PIN has only a million values.
 - Someone watching the person enter the PIN learns it.
-- The device stays unlocked until it is reset; there is no idle lock yet.

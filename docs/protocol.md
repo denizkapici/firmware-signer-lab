@@ -160,13 +160,19 @@ before the application is ready is discarded.
 
 ```
 signer-lab enroll  --port P --key-out KEY            # store the device public key once
-signer-lab request FILE --target T                   # print a REQUEST3 line
+signer-lab request FILE --target T [--database DB] [--out OP]   # print, register, write
 signer-lab approve FILE --port P --database DB --target T [--receipt-out R] --public-key-file KEY
 signer-lab accept  FILE --receipt R --database DB --target T --public-key-file KEY
 signer-lab verify  FILE --receipt R [--target T] --public-key-file KEY
+
+# M-of-N (v0.12, see m-of-n.md)
+signer-lab approve --operation OP --port P --public-key-file KEY --receipt-out R [FILE]
+signer-lab accept  FILE --receipt R1 --receipt R2 ... --database DB --target T --policy POLICY [--receipt-out Q]
+signer-lab verify  FILE --receipt Q [--target T] --policy POLICY
+signer-lab policy check POLICY
 ```
 
-`approve` registers the operation in SQLite (with the trusted key), sends
+`approve` registers the operation in SQLite, sends
 `REQUEST3`, waits for `PENDING3` and the final response, verifies the
 signature, re-hashes the file, consumes the operation and optionally
 writes a receipt. Before sending the request it prints the confirmation
@@ -184,6 +190,11 @@ approval in the same transaction.
 
 `verify` checks a receipt offline: signature, file digest and optionally
 the target. It does **not** prove that the approval is unused.
+
+With `--policy` instead of `--public-key-file`, `accept` combines the
+receipts of several devices and `verify` checks a combined (quorum)
+receipt; [m-of-n.md](m-of-n.md) describes the flow, the policy file and
+the quorum receipt format.
 
 ### Receipt format
 
