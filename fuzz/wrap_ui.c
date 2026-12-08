@@ -15,4 +15,5 @@ void fuzz_reset_ui_module(void)
     correct = 0u;
     selected = 0u;
     approval_started = 0u;
+    last_active = 0u;
 }

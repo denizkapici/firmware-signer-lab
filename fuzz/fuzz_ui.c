@@ -49,7 +49,8 @@
  *     display cannot show ends the approval as UI_REJECTED;
  *   - an approval ends exactly UI_APPROVAL_TIMEOUT_MS after it started if
  *     nobody chose, and every ended approval leaves the device unlocked;
- *   - the device never locks again by itself.
+ *   - an unlocked device locks again (asks for the PIN) once nothing has
+ *     happened for UI_IDLE_LOCK_MS, and never earlier.
  *
  * FUZZ_VERBOSE=1 prints the events and the screens.
  */
@@ -109,6 +110,7 @@ static uint8_t first_entry[PIN_DIGITS];
 static int have_first;                 /* SET A PIN done, REPEAT next */
 
 static int approving;
+static uint32_t last_activity;        /* a turn, a press or an approval */
 static uint32_t host_code;
 static uint32_t approval_started;
 static int unlocked_before;
@@ -295,6 +297,7 @@ static void tick(void)
     event = encoder_poll(now);
     if (event != ENCODER_NONE) {
         TRACE("t=%u event %d\n", now, (int)event);
+        last_activity = now;
     }
     if (in_entry && event != ENCODER_NONE) {
         expect = follow_entry(event, &completed, &wiping);
@@ -303,7 +306,7 @@ static void tick(void)
         choice = screen_choice();   /* what the person saw when pressing */
     }
 
-    action = ui_event(event);
+    action = ui_event(event, now);
     if (action == UI_NONE) {
         action = ui_poll(now);
     }
@@ -357,11 +360,13 @@ static void tick(void)
                    action == UI_APPROVED ? "APPROVED" : "REJECTED",
                    choice ? "the host's" : "another");
         approving = 0;
+        last_activity = now;
         break;
     case UI_TIMED_OUT:
         FUZZ_CHECK(approving && now - approval_started >= UI_APPROVAL_TIMEOUT_MS,
                    "timed out after %u ms", now - approval_started);
         approving = 0;
+        last_activity = now;
         break;
     case UI_RESTART:
         FUZZ_CHECK(completed && wiping, "restart without the last wrong PIN");
@@ -375,8 +380,15 @@ static void tick(void)
         FUZZ_CHECK(now - approval_started < UI_APPROVAL_TIMEOUT_MS,
                    "approval still open after %u ms", now - approval_started);
         FUZZ_CHECK(!ui_unlocked(), "approving and idle at the same time");
-    } else if (unlocked_before) {
-        FUZZ_CHECK(ui_unlocked(), "the device locked by itself");
+    } else if (unlocked_before && !ui_unlocked()) {
+        /* Idle lock: never before UI_IDLE_LOCK_MS without activity. */
+        FUZZ_CHECK(now - last_activity >= UI_IDLE_LOCK_MS,
+                   "locked after %u ms without activity", now - last_activity);
+        TRACE("t=%u idle lock\n", now);
+        entry_reset();
+    } else if (ui_unlocked()) {
+        FUZZ_CHECK(now - last_activity < UI_IDLE_LOCK_MS,
+                   "still unlocked after %u ms without activity", now - last_activity);
     }
     unlocked_before = ui_unlocked() || approving;
 }
@@ -501,6 +513,7 @@ static void start_approval(uint32_t code)
     approving = 1;
     host_code = code;
     approval_started = now;
+    last_activity = now;
     unlocked_before = 1;
 }
 
@@ -524,12 +537,13 @@ static void boot(void)
     fuzz_reset_encoder();
     pin_store_init();
     (void)display_init();
-    ui_init();
+    ui_init(now);
     encoder_init(now);
     entry_reset();
     have_first = 0;
     approving = 0;
     unlocked_before = 0;
+    last_activity = now;
     FUZZ_CHECK(!ui_unlocked(), "unlocked at start");
     FUZZ_CHECK(pin_store_is_set() == model_set, "PIN set %d, expected %d",
                pin_store_is_set(), model_set);
@@ -619,11 +633,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         }
         case 0xF4: {
             int was = approving;
-            int cancelled = ui_approval_cancel();
+            int cancelled = ui_approval_cancel(now);
             FUZZ_CHECK(cancelled == was, "cancel returned %d, approving %d", cancelled, was);
             approving = 0;
             if (was) {
                 FUZZ_CHECK(ui_unlocked(), "a cancelled approval left the device locked");
+                last_activity = now;
             }
             break;
         }

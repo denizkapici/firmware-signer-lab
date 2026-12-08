@@ -231,6 +231,31 @@ Locked Secure Element Should Refuse Requests
     Secure Element Display Should Show    SET A PIN    ${EMPTY}    PIN: 0 _ _ _ _ _
     ...    ${EMPTY}    ${EMPTY}    ${EMPTY}    TURN: CHANGE DIGIT    PRESS: NEXT DIGIT
 
+Idle Secure Element Should Ask For The PIN Again
+    # Unlocked, then five minutes without a turn, a press or an approval.
+    Unlock Secure Element
+    Advance Secure Element Clock    299000
+    Secure Element Display Should Show    SIGNER LAB    ${EMPTY}    READY    ${EMPTY}    UNLOCKED
+    Advance Secure Element Clock    1000
+    PIN Entry Should Show    ENTER PIN    PIN: 0 _ _ _ _ _    LOCKED AFTER 5 MIN    10 TRIES LEFT
+    Send Command And Expect    REQUEST3 ${FIELDS_A}    ERR LOCKED
+    Enter PIN On Secure Element    ${TEST_PIN}
+    Secure Element Should Become Unlocked
+    Request Should Be Pending    ${FIELDS_A}
+
+Activity Should Keep The Secure Element Unlocked
+    Unlock Secure Element
+    Advance Secure Element Clock    299000
+    Turn Encoder Clockwise
+    Advance Secure Element Clock    299000
+    Secure Element Display Should Show    SIGNER LAB    ${EMPTY}    READY    ${EMPTY}    UNLOCKED
+    # An approval that times out counts as activity too.
+    Request Should Be Pending    ${FIELDS_A}
+    Advance Secure Element Clock    30000
+    Wait For Line On Uart    ^TIMEOUT3 ${FIELDS_A}$    treatAsRegex=true
+    Advance Secure Element Clock    299000
+    Request Should Be Pending    ${FIELDS_B}
+
 Wrong Code Should Reject The Request
     Request Should Be Pending    ${FIELDS_A}
     Choose Code On Secure Element    ${FIELDS_A}    correct=${False}

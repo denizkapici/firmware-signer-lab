@@ -6,7 +6,8 @@ Since v0.3 the device generates its own key on first boot, and since v0.4
 every signature carries a monotonic device counter; see
 [key-management.md](key-management.md). Since v0.11 only a person at the
 secure element's own display and encoder, after entering its PIN, can
-approve; see [trusted-ui.md](trusted-ui.md).
+approve; see [trusted-ui.md](trusted-ui.md). Since v0.12 a target can
+require approvals from several devices; see [m-of-n.md](m-of-n.md).
 
 ## What is being protected
 
@@ -51,7 +52,9 @@ Assets:
 | T4 | Reuse an approval for another file / target / later time | Mitigated: digest, target and expiry are all inside the signed message, and the host re-hashes the file before consuming. | — |
 | T5 | Compromised host sends the digest of a *malicious* file, and the user approves it | **Reduced (v0.9, v0.11).** The secure element's own display shows the target, the first and last 16 hex digits of the digest and the start of the request ID; the host prints the same lines from its own copy of the file ([trusted-ui.md](trusted-ui.md#approval)). Without a working display nothing can be approved (`ERR DISPLAY_FAILURE`), and a display that fails during an approval ends it as rejected. Checked in Renode, by unit tests (firmware text = host text) and by fuzzing (`fuzz_ui`). | The comparison relies on the person reading both. A compromised host can still show the user a matching fingerprint on its screen; the user must compare the digest with an independent source (for example the build system's own record). 32 of 64 digest digits are shown, not all. The 4-digit confirmation code is not a binding: it can be matched by trying about 10 000 request variants. |
 | T6 | Approval without a human (a compromised signer MCU or host asks for signatures) | **Mitigated (v0.11).** The secure element has no command that signs. It signs only after a person, on its own display and encoder, chooses the code the host printed among four codes; the signer MCU cannot press, choose or see the PIN ([trusted-ui.md](trusted-ui.md)). In simulation the tests play the person through Renode. | On hardware, requires physical access to the encoder. |
-| T6a | Stolen or unattended device used by someone else | **Mitigated (v0.11).** A 6-digit PIN, entered on the secure element, unlocks it after every start. Its Argon2i hash and an attempt log are in the secure element's flash; each attempt is stored before the PIN is checked, and the 10th wrong PIN in a row erases the key. | No idle lock yet: an unlocked device stays unlocked until it is reset. A 6-digit PIN can be guessed from a read-out hash (T1, T12). |
+| T6a | Stolen or unattended device used by someone else | **Mitigated (v0.11).** A 6-digit PIN, entered on the secure element, unlocks it after every start. Its Argon2i hash and an attempt log are in the secure element's flash; each attempt is stored before the PIN is checked, and the 10th wrong PIN in a row erases the key. | Since v0.12 the secure element asks for the PIN again after 5 minutes without a turn, a press or an approval. A 6-digit PIN can be guessed from a read-out hash (T1, T12). |
+| T13 | One approver (or their device) is compromised, coerced or careless | **Mitigated (v0.12)** for targets whose policy requires more than one device: every device signs the operation independently, and the host accepts it only with valid signatures from `required` different approvers of the target ([m-of-n.md](m-of-n.md)). | Only as strong as the policy: a target with `required: 1` has no such protection. The approvers must check the request independently, not just follow each other. |
+| T14 | Policy file changed to weaken the rules (another key, a lower `required`) | **Reduced (v0.12).** The policy is parsed strictly (no unknown or duplicated fields, no key under two names, no impossible quorum); `accept` and `verify` print its SHA-256 so it can be compared with the reviewed version. | The policy is trusted like the host and the database (T7): keep it under review (pull requests on a protected branch). A deployment target that checks the quorum receipt with its own copy of the policy (v0.13) removes the dependence on the deciding host. |
 | T7 | Host database rolled back or edited | **Not mitigated.** Restoring an old database re-opens consumed approvals *and* restores the old counter high-water mark, so the device counter does not help here. It does make the rollback detectable: the next fresh approval jumps far past the restored mark. | Keep the high-water mark outside the approval database (for example on the deployment target, refusing any receipt older than the one it runs); protect and back up the database append-only. |
 | T7b | Device signs approvals the host never recorded (someone uses the device directly) | Detectable: such signatures consume counter values, so the host sees a gap between consecutive accepted counters. Not reported automatically yet. | Audit command that lists gaps. |
 | T7a | Key store corrupted or tampered with | Mitigated: the record is checked by re-deriving the public key; a bad record blocks signing and is never replaced silently. | — |
@@ -76,6 +79,6 @@ Assets:
 
 - Exactly-once deployment. Single-use *acceptance* is guaranteed; whether
   the deployment that follows succeeds is the pipeline's job.
-- Multi-user authorisation, roles, or quorum approvals (planned: v0.12,
-  M-of-N approval).
+- Roles and per-person authorisation beyond "this device may approve
+  this target" (the policy names devices, not people).
 - Protection of the file after `accept` (deploy from an immutable copy).
