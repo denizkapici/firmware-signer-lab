@@ -146,13 +146,22 @@ Sent Request Fields
     ...    modules=re
     RETURN    ${fields}
 
+Client Should Print The Code
+    [Documentation]    The host prints the code the secure element expects.
+    [Arguments]    ${fields}
+    @{parts}=    Split String    ${fields}
+    ${code}=    Run Process    %{SIGNER_HOST_PYTHON=python3}    ${CURDIR}/oled.py
+    ...    code    @{parts}
+    ${output}=    Get File    ${PTY_DIR}/client.stdout
+    Should Contain    ${output}    CODE ${code.stdout.strip()}
+
 Advance Until Pending
     FOR    ${index}    IN RANGE    40
         Execute Command    emulation RunFor "0.050"
         Sleep    20 milliseconds
         ${output}=    Get File    ${PTY_DIR}/client.stdout
         ${pending}=    Run Keyword And Return Status
-        ...    Should Contain    ${output}    PENDING: waiting for button approval.
+        ...    Should Contain    ${output}    PENDING: choose the code on the device.
         IF    ${pending}    RETURN
     END
     Fail    Host client did not receive PENDING3.
@@ -172,6 +181,7 @@ Approval Should Produce A Receipt That Is Accepted Only Once
     Remove File    ${CURDIR}/../firmware/build/device-public-key.hex
     Start Approval    ${id}
     ${fields}=    Sent Request Fields
+    Client Should Print The Code    ${fields}
     Choose Code On Secure Element    ${fields}
     Execute Command    emulation RunFor "1.000"
     ${result}=    Wait For Process    ${CLIENT_PROCESS}    timeout=10 seconds    on_timeout=kill

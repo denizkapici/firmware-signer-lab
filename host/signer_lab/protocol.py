@@ -76,26 +76,6 @@ def _groups(digits):
     return " ".join(digits[i:i + 4] for i in range(0, len(digits), 4)).upper()
 
 
-def display_lines(request_id, digest, target):
-    """The 8 lines a device with a display shows for a pending request.
-
-    The same text as firmware/display.c: the person pressing the button
-    compares it with what the host printed.
-    """
-    validate_fields(request_id, digest, target, 1)
-    target = target.upper()
-    return [
-        "APPROVE?",
-        "TARGET:",
-        target[:DISPLAY_COLUMNS],
-        target[DISPLAY_COLUMNS:],
-        "DIGEST FIRST/LAST:",
-        _groups(digest[:16]),
-        _groups(digest[48:]),
-        "ID " + request_id[:8].upper(),
-    ]
-
-
 def approval_lines(request_id, digest, target):
     """The first 7 lines of the secure element's approval screen.
 

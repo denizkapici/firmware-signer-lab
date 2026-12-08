@@ -160,7 +160,7 @@ def exchange_command(port, command, timeout, classify, *, max_line=512, log=prin
             if pending_seen:
                 raise TransportError("Repeated PENDING response.")
             pending_seen = True
-            log("PENDING: waiting for button approval.", flush=True)
+            log("PENDING: choose the code on the device.", flush=True)
             return None
 
         if not pending_seen:
