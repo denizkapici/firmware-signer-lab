@@ -50,4 +50,57 @@ mach set "SignerLab"
 emulation CreateUartPtyTerminal "host_uart" "/tmp/signer-uart"
 connector Connect sysbus.uart4 host_uart
 
+# The person at the secure element (README, manual demo). Each contact
+# change runs the emulation a moment, so the firmware sees every step.
+#   runMacro $cw / runMacro $ccw   turn the encoder one detent
+#   runMacro $press                press the encoder
+#   runMacro $screen               show the secure element's display
+macro cw
+"""
+    pause
+    mach set "SecureElement"
+    sysbus.gpioPortB.encoderA Press
+    emulation RunFor "0.002"
+    sysbus.gpioPortB.encoderB Press
+    emulation RunFor "0.002"
+    sysbus.gpioPortB.encoderA Release
+    emulation RunFor "0.002"
+    sysbus.gpioPortB.encoderB Release
+    emulation RunFor "0.002"
+    mach set "SignerLab"
+    start
+"""
+macro ccw
+"""
+    pause
+    mach set "SecureElement"
+    sysbus.gpioPortB.encoderB Press
+    emulation RunFor "0.002"
+    sysbus.gpioPortB.encoderA Press
+    emulation RunFor "0.002"
+    sysbus.gpioPortB.encoderB Release
+    emulation RunFor "0.002"
+    sysbus.gpioPortB.encoderA Release
+    emulation RunFor "0.002"
+    mach set "SignerLab"
+    start
+"""
+macro press
+"""
+    pause
+    mach set "SecureElement"
+    sysbus.gpioPortB.encoderSwitch Press
+    emulation RunFor "0.050"
+    sysbus.gpioPortB.encoderSwitch Release
+    emulation RunFor "0.050"
+    mach set "SignerLab"
+    start
+"""
+macro screen
+"""
+    mach set "SecureElement"
+    sysbus.i2c1.oled Screen
+    mach set "SignerLab"
+"""
+
 start

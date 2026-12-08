@@ -1,9 +1,9 @@
 /*
  * Secure element firmware: a second microcontroller that holds the device
- * key and the approval counter, and signs approvals for the signer MCU.
- * It answers one command line at a time on UART4 (see se_protocol.h);
- * the signer MCU decides *whether* to sign (button, display), the secure
- * element is the only place that *can* sign.
+ * key, the approval counter and the PIN, and has its own display and
+ * encoder (docs/trusted-ui.md). It answers one command line at a time on
+ * UART4 (see se_protocol.h). The signer MCU can only ask for an approval:
+ * the person at this display decides, and only this chip can sign.
  */
 
 #include <stdint.h>

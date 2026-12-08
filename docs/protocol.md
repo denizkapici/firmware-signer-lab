@@ -2,9 +2,11 @@
 
 The host computes a file's SHA-256 digest and asks the device to approve
 one *operation*: that digest, deployed to one target, before an expiry
-time, identified by a random request ID. After a fresh press of the
-physical button, the firmware takes the next value of its monotonic
-approval counter and signs the operation together with that counter. The
+time, identified by a random request ID. The device shows the request on its
+secure element's display; after a person chooses the confirmation code
+the host printed, the secure element takes the next value of its
+monotonic approval counter and signs the operation together with that
+counter ([trusted-ui.md](trusted-ui.md)). The
 host verifies the signature, checks that the counter is newer than the
 last one it accepted from that device, then marks the operation consumed
 so the same approval can never be used twice.
@@ -53,7 +55,8 @@ bytes (no newline, no terminator):
 
 `counter` is canonical decimal, 1 to 4294967294. A reset between storing
 and signing skips a number; the device never signs two approvals with the
-same counter. Cancelled and timed-out requests do not use a number.
+same counter. Rejected, cancelled and timed-out requests do not use a
+number.
 
 This is plain Ed25519 over the message, not Ed25519ph. The protocol
 prefix separates these signatures from any other format the same key
@@ -63,6 +66,7 @@ might sign.
 
     PENDING3   <request_id> <digest> <target> <expires_at>
     APPROVED3  <request_id> <digest> <target> <expires_at> <counter> <signature>
+    REJECTED3  <request_id> <digest> <target> <expires_at>
     CANCELLED3 <request_id> <digest> <target> <expires_at>
     TIMEOUT3   <request_id> <digest> <target> <expires_at>
 
@@ -70,15 +74,19 @@ Only `APPROVED3` is signed (128 lowercase hex characters). The other
 responses are not authenticated, so the host treats them only as "not
 approved".
 
-## Button approval
+## Approval on the secure element
 
-- A valid request turns on the PD12 LED.
-- PA0 must be seen released for 20 ms and then pressed for 20 ms. A button
-  that is already held when the request arrives must be released and
-  pressed again; short pulses do not approve.
-- The firmware gives up after 5000 ms (`TIMEOUT3`).
-- Approval, cancellation and timeout turn the LED off and wipe the stored
-  request.
+- The signer MCU forwards a valid request to the secure element, which
+  shows it with four codes ([trusted-ui.md](trusted-ui.md#approval));
+  then the device answers `PENDING3` and turns on the PD12 LED.
+- The secure element must be unlocked with its PIN first (`ERR LOCKED`),
+  and must be able to show the request (`ERR DISPLAY_FAILURE`); otherwise
+  nothing becomes pending.
+- Choosing the code the host printed approves (`APPROVED3`); choosing
+  another code rejects (`REJECTED3`). The secure element gives up after
+  30 s (`TIMEOUT3`).
+- Approval, rejection, cancellation and timeout turn the LED off and wipe
+  the stored request.
 - Only one request can be pending; another `REQUEST3` gets `ERR BUSY` and
   does not replace it.
 
@@ -88,42 +96,32 @@ approved".
 | --- | --- |
 | `PING` | `PONG` |
 | `STATUS` | `READY`, or `WAITING_APPROVAL` while pending |
-| `BUTTON` | `BUTTON PRESSED` or `BUTTON RELEASED` |
 | `LED ON` / `LED OFF` | `OK LED ON` / `OK LED OFF`; `ERR BUSY` while pending |
 | `CANCEL` | `CANCELLED3 ...`, or `ERR NO_PENDING_REQUEST` |
 | `PUBKEY` | `PUBKEY <64 hex>`, or `ERR NO_KEY` |
 | `COUNTER` | `COUNTER <n>`: last counter value used (0 before the first approval) |
 | `REQUEST3` without a valid key | `ERR NO_KEY` |
 | malformed `REQUEST3` | `ERR INVALID_REQUEST` |
-| `REQUEST3` when a display is fitted but cannot show it | `ERR DISPLAY_FAILURE` (nothing becomes pending) |
+| `REQUEST3` before the PIN was entered on the secure element | `ERR LOCKED` |
+| `REQUEST3` when the secure element's display cannot show it | `ERR DISPLAY_FAILURE` (nothing becomes pending) |
 | approval when the secure element does not answer, or its reply or signature is invalid | `ERR SECURE_ELEMENT_FAILURE` (nothing is sent) |
 | approval when the counter cannot be stored | `ERR COUNTER_FAILURE` (nothing is signed) |
 | approval when the secure element has no usable key | `ERR NO_KEY` |
 | anything else | `ERR UNKNOWN_COMMAND` |
 
-## Approval display
+## Confirmation code
 
-A device with the I2C display (SSD1306, 128×64) shows a pending request
-until it is approved, cancelled or times out, so the person pressing the
-button can see what is being signed:
+The host and the secure element compute a 4-digit code from the request:
 
 ```
-APPROVE?
-TARGET:
-PRODUCTION                 target in upper case, wrapped after 21 characters
-
-DIGEST FIRST/LAST:
-0123 4567 89AB CDEF        first 16 hex digits of the digest
-0123 4567 89AB CDEF        last 16 hex digits
-ID 01234567                first 8 hex digits of the request ID
+SHA-512("SIGNER-LAB-CODE-V1 <request_id> <digest> <target> <expires_at>")
+first 4 bytes, big-endian, modulo 10000
 ```
 
-`signer-lab approve` prints the same lines before it sends the request
-(`signer_lab.protocol.display_lines`). Approve only if they match. The
-request is drawn before it becomes pending: if a fitted display cannot
-show it, the device answers `ERR DISPLAY_FAILURE` instead of `PENDING3`.
-After the request the display shows `APPROVED` with the counter,
-`CANCELLED`, `TIMED OUT` or `NOT SIGNED` with the error.
+`signer-lab approve` prints it with the lines the secure element should
+show (`signer_lab.protocol.confirmation_code`, `approval_lines`); see
+[trusted-ui.md](trusted-ui.md#the-confirmation-code) for what it does and
+does not protect.
 
 Parser errors: `ERR COMMAND_TOO_LONG`, `ERR INVALID_CHARACTER`,
 `ERR RX_OVERFLOW`.
@@ -143,7 +141,6 @@ These can appear at any time and are not answers to a command:
 | `INFO KEY_GENERATED` / `INFO KEY_LOADED` | Key store state at boot. |
 | `INFO COUNTER <n>` | Counter value found in flash at boot. |
 | `INFO SECURE_ELEMENT` / `WARN NO_SECURE_ELEMENT`, `WARN SECURE_ELEMENT_FAILURE` | The secure element answered at start (key and counter lines follow), did not answer (signing refused), or answered with a malformed reply ([secure-element.md](secure-element.md)). |
-| `INFO DISPLAY SSD1306` / `WARN NO_DISPLAY` | Approval display found, or none (approvals then work without showing what is approved, threat T5). |
 | `WARN KEY_CORRUPT`, `WARN RNG_FAILURE`, `WARN FLASH_WRITE_FAILED`, `WARN KEY_GENERATION_FAILED` | No usable key; signing is refused. |
 | `WARN WATCHDOG_RESET` | The previous run ended in a watchdog reset (real hardware; Renode does not model the reset flags). |
 | `FAULT pc=… lr=… cfsr=… hfsr=… bfar=…` | A CPU fault occurred. The LED blinks rapidly and the watchdog resets the device about 4 s later. |
@@ -172,8 +169,9 @@ signer-lab verify  FILE --receipt R [--target T] --public-key-file KEY
 `approve` registers the operation in SQLite (with the trusted key), sends
 `REQUEST3`, waits for `PENDING3` and the final response, verifies the
 signature, re-hashes the file, consumes the operation and optionally
-writes a receipt. Exit codes: 0 accepted, 2 not approved (timeout or
-cancel), 1 error.
+writes a receipt. Before sending the request it prints the confirmation
+code and the secure element's expected screen. Exit codes: 0 accepted,
+2 not approved (rejected, timeout or cancel), 1 error.
 
 `accept` consumes a registered operation using a receipt. A second
 `accept` of the same receipt fails with "already consumed", also across

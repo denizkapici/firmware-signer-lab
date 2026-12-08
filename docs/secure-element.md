@@ -3,27 +3,30 @@
 Since v0.10 the device key and the approval counter are not in the signer
 MCU any more. They live in a **secure element**: a second microcontroller
 on the board that holds the key, keeps the counter and makes every
-signature. The signer MCU keeps everything a person interacts with (UART
-protocol, display, button, firmware updates) and decides *whether* to
-sign; only the secure element *can* sign.
+signature. Since v0.11 the secure element also has the display, the
+rotary encoder and the PIN ([trusted-ui.md](trusted-ui.md)): it decides
+*whether* to sign, from what a person chooses on its own screen, and it
+is the only part that *can* sign. The signer MCU keeps the host protocol
+and firmware updates, and forwards requests.
 
 ```
- host ──UART4── signer MCU ──USART3── secure element
-                (protocol, display,    (key store, counter,
-                 button, updates)       Ed25519 signing)
+ host ──UART4── signer MCU ──USART3── secure element ── display, encoder
+                (protocol,             (key store, counter, PIN,
+                 updates)               approval UI, Ed25519 signing)
 ```
 
 In simulation the secure element is a second STM32F407 in Renode running
 its own firmware (`firmware/se/`, built as
 `firmware/build/secure-element.elf`). It reuses the code that used to run
-on the signer MCU: `keystore.c`, `counter.c`, `signer_crypto.c` and
-Monocypher.
+on the signer MCU: `keystore.c`, `counter.c`, `signer_crypto.c`,
+`display.c` and Monocypher, and adds `ui.c`, `encoder.c` and
+`pin_store.c`.
 
 ## What this changes
 
 - **The signer MCU's flash holds no key and no counter.** A debugger on
-  the signer MCU, or a bug in its larger code base (UART parser, display,
-  update protocol), can no longer read the seed. The Renode test *Signer
+  the signer MCU, or a bug in its larger code base (UART parser, update
+  protocol), can no longer read the seed. The Renode test *Signer
   MCU Flash Should Never Hold Key Or Counter* checks the old key and
   counter sectors stay erased after an approval.
 - **The counter is enforced where the signature is made.** The secure
@@ -38,13 +41,13 @@ Monocypher.
   the key does (a board moved to a secure element has a new key: enrol it
   again).
 
+- **The signer MCU cannot sign anything on its own (v0.11).** There is
+  no signing command; a compromised signer MCU can only ask, and the
+  person sees the request on the secure element's screen (threats T5,
+  T6).
+
 ## What it does not change
 
-- The secure element signs whatever the signer MCU asks for. A fully
-  compromised signer MCU can still have requests signed without a button
-  press (threat T6) and show the user something else (T5). Moving the
-  button (and ideally the display) to the secure element would close
-  that; see the roadmap.
 - The simulated secure element is a general-purpose MCU. Its flash can be
   read with a debugger like any other unless read-out protection is set.
   The design matches a real secure element (an isolated key holder with a
@@ -54,20 +57,31 @@ Monocypher.
 
 USART3 on the signer MCU (PB10 TX, PB11 RX, AF7) to UART4 of the secure
 element, 115200 8N1. One request line, one reply line, LF-terminated (CR
-ignored). The signer MCU is the only client; see
-`firmware/se/se_protocol.h`.
+ignored); the outcome of an approval comes later, on its own line. The
+signer MCU is the only client; see `firmware/se/se_protocol.h`.
 
 | Request | Reply |
 | --- | --- |
 | `INFO` | `SE <GENERATED\|LOADED\|CORRUPT\|FAILED> <counter> <public key hex \| ->` |
-| `SIGN <request_id> <digest> <target> <expires_at>` | `SIG <counter> <signature hex>` |
-| anything else, or a failure | `ERR <INVALID_REQUEST\|NO_KEY\|COUNTER_FAILURE\|SIGNING_FAILED\|UNKNOWN_COMMAND\|TOO_LONG>` |
+| `REQUEST <request_id> <digest> <target> <expires_at>` | `PENDING`: the request and four codes are on the display. Refused with `ERR LOCKED` (PIN not entered), `ERR BUSY`, `ERR NO_KEY`, `ERR INVALID_REQUEST` or `ERR UI_FAILURE` (the display cannot show it). |
+| `CANCEL` | `CANCELLED`, or `ERR NOT_PENDING` (also when the outcome was already sent) |
+| anything else | `ERR UNKNOWN_COMMAND` or `ERR TOO_LONG` |
 
-`SIGN` validates the fields exactly as `REQUEST3` does, stores the next
-counter value, and signs `SIGNER-LAB-V3 <fields> <counter>`. Lines longer
-than 200 characters are refused. The secure element may print its own
-start messages (`INFO KEY_GENERATED`, …) on the link; the signer MCU
-skips any line that is not a reply.
+After `PENDING`, exactly one of these follows, without being asked:
+
+| Line | When |
+| --- | --- |
+| `SIG <counter> <signature hex>` | the person chose the host's code; the next counter value is stored, then `SIGNER-LAB-V3 <fields> <counter>` is signed |
+| `REJECTED` | another code was chosen, or the display failed during the approval |
+| `TIMEOUT` | nothing was chosen for 30 s |
+| `ERR COUNTER_FAILURE`, `ERR SIGNING_FAILED` | approved, but no signature could be made |
+
+`REQUEST` validates the fields exactly as `REQUEST3` does and keeps them:
+what is signed is what was shown. Lines longer than 200 characters are
+refused. There is no `SIGN` command (it answers `ERR UNKNOWN_COMMAND`).
+The secure element may print its own start messages (`INFO
+KEY_GENERATED`, …) on the link; the signer MCU skips any line that is not
+a reply.
 
 ### On the signer MCU
 
@@ -82,10 +96,21 @@ INFO COUNTER 0
 ```
 
 Without an answer it reports `WARN NO_SECURE_ELEMENT`, and `PUBKEY` and
-`REQUEST3` answer `ERR NO_KEY`. A `SIGN` exchange may take up to 2 s; the
-signer MCU feeds its watchdog meanwhile. A reply is accepted only if it is
-well formed, its counter is larger than the last one seen, and the
-signature verifies.
+`REQUEST3` answer `ERR NO_KEY`.
+
+The link is read by an interrupt (USART3, IRQ 39) into a 256-byte ring
+buffer, so an outcome that arrives while the signer MCU talks to the host
+is not lost; a line with lost bytes is dropped whole. `REQUEST3` is
+forwarded as `REQUEST`; the secure element's refusals become `ERR LOCKED`,
+`ERR BUSY`, `ERR NO_KEY` or `ERR DISPLAY_FAILURE` to the host. While a
+request is pending, the main loop polls for the outcome and turns it into
+`APPROVED3`, `REJECTED3` or `TIMEOUT3`; `CANCEL` from the host is forwarded
+(if the outcome was already on its way, that outcome wins). If the secure
+element stays silent for 35 s, the signer MCU gives up with `TIMEOUT3`.
+
+A `SIG` is accepted only if it is well formed, its counter is larger than
+the last one seen, and the signature verifies over exactly the fields the
+signer MCU sent; otherwise the host gets `ERR SECURE_ELEMENT_FAILURE`.
 
 ## Tests
 
@@ -99,12 +124,16 @@ signature verifies.
   prepare the secure element's flash, and power-cycle both chips.
 - Fuzzing: `fuzz_protocol` runs the real secure element behind the link
   and can take the link down (`0xFA`); `fuzz_secure_element` sends
-  arbitrary requests to the secure element (every `SIG` must verify, with
-  a new, stored counter) and gives the signer MCU's client arbitrary,
-  hostile replies (it must never accept an unverifiable signature or a
-  counter that does not increase). See [fuzzing.md](fuzzing.md).
+  arbitrary requests to the secure element (no `SIG` unless the person
+  chose the host's code; every `SIG` must verify, with a new, stored
+  counter) and gives the signer MCU's client arbitrary, hostile replies
+  (it must never accept an unverifiable signature or a counter that does
+  not increase). In both, the person at the secure element is the
+  harness; `fuzz_ui` fuzzes the real user interface. See
+  [fuzzing.md](fuzzing.md).
 
 ## Hardware
 
 Not in the KiCad schematic yet. Revision B needs a second MCU (or a real
-secure element) on USART3 (PB10/PB11) with its own reset and SWD header.
+secure element) on USART3 (PB10/PB11) with its own reset and SWD header,
+and the display and encoder on the secure element's side.

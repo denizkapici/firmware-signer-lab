@@ -118,18 +118,34 @@ Renode and CI. Threat numbers refer to [threat-model.md](threat-model.md).
   MCU's client with hostile replies.
 - Changed from the plan: a second simulated MCU instead of a Renode
   Python peripheral, so the secure element runs real, tested firmware.
-- Next: move the approval button (and the display) to the secure element,
-  so a compromised signer MCU cannot get signatures without a press (T6).
+
+## 4d. Trusted UI — done (v0.11) (T5, T6)
+
+- The display and a rotary encoder (EC11, PB12–PB14, transition-table
+  decoding) moved to the secure element, which is now the only part that
+  shows requests and reads the person's input. The signer MCU lost its
+  button, its display and the `BUTTON` command ([trusted-ui.md](trusted-ui.md)).
+- A 6-digit PIN unlocks the secure element after every start: Argon2i
+  hash and an attempt log in flash sectors 5–6, the attempt stored before
+  the check, the key erased after 10 wrong PINs in a row.
+- Approval by choosing the code the host prints (SHA-512 of the request,
+  4 digits) among four codes on the secure element's screen; a wrong
+  choice rejects (`REJECTED3`). The secure element has no signing command
+  any more: `REQUEST` and `CANCEL`, and the outcome is sent on its own.
+  The signer MCU reads the link through an interrupt-driven ring buffer.
+- `signer-lab approve` prints the code and the expected screen.
+- Renode: PIN entry, lockout and wipe, code choice, display failures; the
+  manual demo got monitor macros for the encoder. Fuzzing: the PIN store
+  with flash faults (`fuzz_pin_store`) and the real user interface driven
+  through the encoder's pins (`fuzz_ui`).
+- Found by `fuzz_ui` and fixed: when the display failed during an
+  approval, the selection moved while the screen kept the old marker, so
+  a press could approve while the screen showed another code.
+- Known limits: the code is not a cryptographic binding (the digest on
+  the screen is); no idle lock yet.
 
 ## Plan (one version per step)
 
-- **v0.11 Trusted UI (T6):** the display and a rotary encoder move to
-  the secure element, which becomes the only part that shows requests
-  and reads the person's input. A 6-digit PIN (Argon2 hash in the secure
-  element, attempt counter stored before the check, key erased after 10
-  wrong PINs) unlocks the device. Approval by choosing the confirmation
-  code that the host prints among four codes on the display; a wrong
-  choice rejects the request.
 - **v0.12 M-of-N approval:** a host policy names the devices that may
   approve each target and how many must; release and deploy checks
   refuse approvals that do not meet it.

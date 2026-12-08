@@ -139,8 +139,8 @@ RELEASE_PUBLIC_KEYS="$T/keys" FIRMWARE_RELEASE_KEY_FILE="$T/release.key" \
 
 ## Limits
 
-- The approval is a GitHub environment review, not the signer device's
-  button: hosted runners cannot reach the board. A release path that asks
+- The approval is a GitHub environment review, not an approval on the
+  signer device: hosted runners cannot reach the board. A release path that asks
   the device (self-hosted runner with the board attached) is on the
   roadmap.
 - The release key is a software secret held by GitHub. Anyone with admin
