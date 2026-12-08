@@ -88,6 +88,21 @@ void fuzz_reset_counter(void);
 void fuzz_reset_keystore(void);
 void fuzz_reset_pin_store(void);
 
+/* --- secure element user interface (fuzz_ui) ------------------------ */
+
+/* fuzz/wrap_encoder.c: the encoder's input register. Bits 12 (A), 13 (B)
+ * and 14 (switch) are the pins; 0 = contact closed. */
+extern uint32_t fuzz_gpiob_idr;
+void fuzz_reset_encoder(void);
+void fuzz_reset_ui_module(void);    /* fuzz/wrap_ui.c: the real ui.c */
+
+/* fuzz/display_stub.c: the display (display_hardware_* in display.h). */
+extern int fuzz_display_present;    /* input: a display answers at init */
+extern int fuzz_display_fail;       /* input: updates fail */
+extern uint32_t fuzz_display_frames; /* output: frames shown */
+extern char fuzz_display_shown[8][22]; /* output: what the person sees */
+void fuzz_reset_display(void);
+
 /* --- secure element link ------------------------------------------------- */
 
 /* The signer MCU's side of the link (firmware/se_link.h). Every line it

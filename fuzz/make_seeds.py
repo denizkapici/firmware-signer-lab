@@ -178,6 +178,37 @@ def pin_store_seeds():
     }
 
 
+def ui_seeds():
+    # fuzz_ui.c: start byte (0 blank, 1 PIN 123456, 2 PIN + stored wrong
+    # PINs; +3: no display), then encoder pins / special bytes.
+    cw, ccw, press, request = b"\xf0", b"\xf1", b"\xf2", b"\xf3\x01\x2c"  # code 0300
+    cancel, wait_31s, restart = b"\xf4", b"\xf5", b"\xf6"
+    display_fails, rng_fails, outcome = b"\xf7", b"\xf8", b"\xf9"
+    pin, wrong_pin, choose, choose_wrong = b"\xfa", b"\xfb\x00", b"\xfc", b"\xfd"
+    second, wait_25ms = b"\xfe", b"\xff"
+    unlocked = b"\x01" + pin
+    # A detent with contact bounce, as raw pin levels (bits: A, B, switch).
+    bouncy = bytes([0x0F, 0x0D, 0x0F, 0x0D, 0x0C, 0x0D, 0x0C, 0x0E, 0x0C, 0x0E, 0x0F])
+    return {
+        "set-pin": b"\x00" + pin + pin + request + choose + outcome,
+        "set-pin-differs": b"\x00" + pin + wrong_pin + pin + pin,
+        "set-pin-rng-fails": b"\x00" + rng_fails + pin + pin + rng_fails + pin + pin,
+        "approve": unlocked + request + choose + request + choose_wrong,
+        "approve-turning": unlocked + request + cw + ccw + ccw + cw + choose,
+        "timeout": unlocked + request + second * 29 + wait_31s + request + choose,
+        "cancel": unlocked + request + cancel + cancel + request + choose,
+        "ten-wrong": b"\x01" + wrong_pin * 10 + pin,
+        "stored-wrong": b"\x02\x09" + wrong_pin + pin,
+        "restart-while-approving": unlocked + request + restart + pin + request + choose,
+        "display-fails": unlocked + display_fails + request + display_fails + request
+                         + display_fails + cw + choose,
+        "no-display": b"\x04" + pin + request,
+        "bouncy-encoder": b"\x01" + bouncy * 3 + press + pin + request + bouncy + press,
+        "switch-held-at-start": b"\x01" + b"\x03" + press + wait_25ms + pin,
+        "bad-code": unlocked + b"\xf3\x27\x10" + request + choose,
+    }
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
@@ -188,6 +219,7 @@ def main():
         ("fuzz_flash_logs", flash_log_seeds()),
         ("fuzz_secure_element", secure_element_seeds()),
         ("fuzz_pin_store", pin_store_seeds()),
+        ("fuzz_ui", ui_seeds()),
     ):
         directory = output / target
         directory.mkdir(parents=True, exist_ok=True)
