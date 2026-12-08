@@ -28,7 +28,6 @@ Create Board
     Reset Emulation
     Create Secure Element
     Execute Command    mach create "SignerLab"
-    Execute Command    include @${CURDIR}/../simulation/SSD1306.cs
     Execute Command    machine LoadPlatformDescription @${CURDIR}/../simulation/signer.repl
     Execute Command    sysbus LoadBinary @${BUILD}/blank-16k.bin 0x08008000
     Execute Command    sysbus LoadBinary @${BUILD}/blank-16k.bin 0x0800C000

@@ -1,6 +1,5 @@
 #include "approval.h"
 
-#include "display.h"
 #include "gpio.h"
 #include "secure_element.h"
 #include "signer_crypto.h"
@@ -65,11 +64,10 @@ static void write_fields(void)
     uart_write(request.expires_at);
 }
 
-static void finish(const char *status, const char *shown)
+static void finish(const char *status)
 {
     pending = 0;
     led_set(0);
-    display_result(shown, 0);
 
     uart_write(status);
     uart_write(" ");
@@ -87,26 +85,7 @@ static void abandon(const char *error)
     uart_write("\r\n");
     pending = 0;
     led_set(0);
-    display_result("NOT SIGNED", error);
     wipe(&request, sizeof(request));
-}
-
-static void show_approved(uint32_t counter)
-{
-    char detail[20] = "COUNTER ";
-    char digits[10];
-    uint32_t length = 8u;
-    uint32_t count = 0u;
-
-    do {
-        digits[count++] = (char)('0' + counter % 10u);
-        counter /= 10u;
-    } while (counter != 0u);
-    while (count != 0u) {
-        detail[length++] = digits[--count];
-    }
-    detail[length] = '\0';
-    display_result("APPROVED", detail);
 }
 
 /* The person chose the host's code on the secure element, which signed;
@@ -124,7 +103,6 @@ static void approved(uint32_t counter, uint8_t signature[SIGNER_SIGNATURE_LENGTH
 
     pending = 0;
     led_set(0);
-    show_approved(counter);
 
     uart_write("APPROVED3 ");
     write_fields();
@@ -146,13 +124,13 @@ static void conclude(enum se_outcome outcome, uint32_t counter,
         approved(counter, signature);
         break;
     case SE_REJECTED:
-        finish("REJECTED3", "REJECTED");
+        finish("REJECTED3");
         break;
     case SE_TIMED_OUT:
-        finish("TIMEOUT3", "TIMED OUT");
+        finish("TIMEOUT3");
         break;
     case SE_CANCELLED:
-        finish("CANCELLED3", "CANCELLED");
+        finish("CANCELLED3");
         break;
     case SE_FAILED:
         abandon(error != 0 ? error : "SECURE_ELEMENT_FAILURE");
@@ -189,13 +167,6 @@ int approval_start(const char *fields, uint32_t now)
         return 0;
     }
 
-    /* Show the request before it can be approved. If a display is fitted
-     * but cannot show it, the request is refused. */
-    if (!display_request(parsed.request_id, parsed.digest, parsed.target)) {
-        uart_write("ERR DISPLAY_FAILURE\r\n");
-        return 1;
-    }
-
     /* The secure element shows it on its own display, with the codes to
      * choose from: only the person there can approve. */
     error = se_request(parsed.request_id, parsed.digest, parsed.target,
@@ -204,7 +175,6 @@ int approval_start(const char *fields, uint32_t now)
         uart_write("ERR ");
         uart_write(error);
         uart_write("\r\n");
-        display_result("NOT SIGNED", error);
         wipe(&parsed, sizeof(parsed));
         return 1;
     }

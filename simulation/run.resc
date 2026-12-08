@@ -20,7 +20,6 @@ emulation SetGlobalSerialExecution true
 
 mach create "SignerLab"
 
-include $ORIGIN/SSD1306.cs
 machine LoadPlatformDescription $ORIGIN/signer.repl
 
 showAnalyzer sysbus.uart4

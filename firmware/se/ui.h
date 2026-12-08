@@ -41,8 +41,8 @@ int ui_unlocked(void);
 
 /* Shows a request to approve, with `code` (0..9999) among three random
  * codes at a random place. The strings must stay valid until the
- * approval ends. Returns 0 (and shows nothing) unless unlocked and idle,
- * or if the random generator fails. */
+ * approval ends. Returns 0 unless unlocked and idle, if the random
+ * generator fails, or if the display cannot show the request. */
 int ui_approval_start(const char *request_id, const char *digest, const char *target,
                       uint32_t code, uint32_t now);
 

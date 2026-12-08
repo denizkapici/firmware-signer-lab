@@ -29,6 +29,8 @@
  *   anything else, or a failure
  *     -> ERR <INVALID_REQUEST|NO_KEY|LOCKED|BUSY|UI_FAILURE|NOT_PENDING|
  *             UNKNOWN_COMMAND|TOO_LONG>
+ *        UI_FAILURE: the display cannot show the request (or there is
+ *        none), so it is not offered for approval.
  *
  * There is no command to sign: only the person, on the secure element's
  * own display and encoder, can approve (threat T6). LOCKED: the PIN has

@@ -115,9 +115,6 @@ static void handle_command(const char *command, uint32_t now)
             led_set(0);
             uart_write("OK LED OFF\r\n");
         }
-    } else if (text_equal(command, "BUTTON")) {
-        uart_write(button_pressed() ? "BUTTON PRESSED\r\n"
-                                    : "BUTTON RELEASED\r\n");
     } else {
         uart_write("ERR UNKNOWN_COMMAND\r\n");
     }

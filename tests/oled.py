@@ -4,9 +4,6 @@
         print the 8 text lines
     python3 tests/oled.py expect FRAME LINE...
         check the first lines of the display (missing lines: blank)
-    python3 tests/oled.py request FRAME REQUEST_ID DIGEST TARGET
-        check the display shows the request exactly as the host prints it
-        (signer_lab.protocol.display_lines)
     python3 tests/oled.py code REQUEST_ID DIGEST TARGET EXPIRES_AT
         print the confirmation code the host prints for the request
     python3 tests/oled.py approval FRAME REQUEST_ID DIGEST TARGET CODE
@@ -79,10 +76,6 @@ def main():
         return 0
     if command == "expect":
         return compare(lines, sys.argv[3:])
-    if command == "request" and len(sys.argv) == 6:
-        from signer_lab.protocol import display_lines
-
-        return compare(lines, display_lines(*sys.argv[3:6]))
     if command == "approval" and len(sys.argv) == 7:
         return approval(lines, *sys.argv[3:7])
     sys.exit(__doc__)

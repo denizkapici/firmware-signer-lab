@@ -68,7 +68,6 @@ extern int fuzz_power_cut;
 void fuzz_output_clear(void);
 const char *fuzz_output(size_t *length);
 
-extern int fuzz_button;            /* input: 1 = pressed */
 extern int fuzz_led;               /* output */
 extern int fuzz_rng_fail;          /* input: make the RNG report an error */
 extern uint32_t fuzz_rng_state;    /* input: deterministic RNG seed */
@@ -88,14 +87,6 @@ void fuzz_reset_bootstate(void);
 void fuzz_reset_counter(void);
 void fuzz_reset_keystore(void);
 void fuzz_reset_pin_store(void);
-
-/* --- display ---------------------------------------------------------- */
-
-/* The display output layer (display_hardware_* in display.h). */
-extern int fuzz_display_present;   /* input: a display answers at init */
-extern int fuzz_display_fail;      /* input: drawing fails */
-extern int fuzz_display_frames;    /* output: frames drawn */
-extern char fuzz_display_shown[8][22]; /* output: last frame */
 
 /* --- secure element link ------------------------------------------------- */
 

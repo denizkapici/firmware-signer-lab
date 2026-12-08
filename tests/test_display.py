@@ -1,9 +1,9 @@
 """The approval display: font, host text and firmware text agree.
 
-The firmware's display layer (firmware/display.c) is built for the host
-with a stub output, and its text is compared with
-signer_lab.protocol.display_lines(), which the host prints for the person
-who presses the button.
+The secure element's display layer (firmware/display.c) is built for the
+host with a stub output, and its approval screen is compared with
+signer_lab.protocol.approval_lines(), which the host prints for the person
+who chooses the code with the encoder.
 """
 
 import ctypes
@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 import helpers
-from signer_lab.protocol import display_lines
+from signer_lab.protocol import approval_lines
 
 sys.path.insert(0, str(helpers.ROOT / "scripts"))
 import font5x7  # noqa: E402
@@ -71,22 +71,22 @@ class FontTests(unittest.TestCase):
             font5x7.decode_screen(b"\x00" * 100)
 
 
-class HostDisplayLinesTests(unittest.TestCase):
+class HostApprovalLinesTests(unittest.TestCase):
     def test_layout(self):
-        self.assertEqual(display_lines(ID, DIGEST, "production"), [
-            "APPROVE?", "TARGET:", "PRODUCTION", "", "DIGEST FIRST/LAST:",
-            "0123 4567 89AB CDEF", "0123 4567 89AB CDEF", "ID 01234567",
+        self.assertEqual(approval_lines(ID, DIGEST, "production"), [
+            "APPROVE ID 01234567", "TARGET:", "PRODUCTION", "", "DIGEST FIRST/LAST:",
+            "0123 4567 89AB CDEF", "0123 4567 89AB CDEF",
         ])
 
     def test_long_target_wraps(self):
-        lines = display_lines(ID, DIGEST, "a" * 21 + "b" * 11)
+        lines = approval_lines(ID, DIGEST, "a" * 21 + "b" * 11)
         self.assertEqual(lines[2], "A" * 21)
         self.assertEqual(lines[3], "B" * 11)
 
     def test_invalid_fields_are_refused(self):
         for fields in ((ID, DIGEST, "Bad"), (ID[:-1], DIGEST, "ok"), (ID, DIGEST[:-1], "ok")):
             with self.subTest(fields=fields), self.assertRaises(ValueError):
-                display_lines(*fields)
+                approval_lines(*fields)
 
 
 class FirmwareDisplayTests(unittest.TestCase):
@@ -105,8 +105,11 @@ class FirmwareDisplayTests(unittest.TestCase):
         cls.lib = ctypes.CDLL(str(library))
         cls.lib.stub_line.restype = ctypes.c_char_p
         cls.lib.stub_line.argtypes = [ctypes.c_uint]
-        cls.lib.display_request.argtypes = [ctypes.c_char_p] * 3
-        cls.lib.display_result.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+        cls.lib.display_approval.argtypes = [
+            ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+            ctypes.POINTER(ctypes.c_uint16), ctypes.c_uint32,
+        ]
+        cls.lib.display_lines.argtypes = [ctypes.POINTER(ctypes.c_char_p)]
 
     def setUp(self):
         self.set("stub_present", 1)
@@ -122,42 +125,54 @@ class FirmwareDisplayTests(unittest.TestCase):
     def shown(self):
         return [self.lib.stub_line(i).decode("ascii") for i in range(8)]
 
-    def request(self, request_id, digest, target):
-        return self.lib.display_request(request_id.encode(), digest.encode(), target.encode())
+    def approval(self, request_id, digest, target, codes=(4821, 1937, 254, 7710), selected=0):
+        array = (ctypes.c_uint16 * 4)(*codes)
+        return self.lib.display_approval(
+            request_id.encode(), digest.encode(), target.encode(), array, selected)
 
-    def test_request_text_matches_the_host(self):
+    def test_approval_text_matches_the_host(self):
         targets = ["a", "production", "a" * 21, "x" * 22, "abc-def_123" * 2 + "z" * 10]
         digests = [DIGEST, "f" * 64, "0123456789abcdef" + "0" * 32 + "fedcba9876543210"]
         for target in targets:
             for digest in digests:
                 with self.subTest(target=target, digest=digest):
-                    self.assertEqual(self.request(ID, digest, target), 1)
-                    self.assertEqual(self.shown(), display_lines(ID, digest, target))
+                    self.assertEqual(self.approval(ID, digest, target), 1)
+                    self.assertEqual(self.shown()[:7], approval_lines(ID, digest, target))
 
-    def test_idle_and_results(self):
-        self.lib.display_idle()
-        self.assertEqual(self.shown()[:3], ["SIGNER LAB", "", "READY"])
-        self.lib.display_result(b"APPROVED", b"COUNTER 42")
-        self.assertEqual(self.shown()[:3], ["APPROVED", "", "COUNTER 42"])
-        self.lib.display_result(b"CANCELLED", None)
-        self.assertEqual(self.shown(), ["CANCELLED"] + [""] * 7)
+    def test_codes_line_marks_the_selected_code(self):
+        expected = [
+            ">4821 1937 0254 7710",
+            " 4821>1937 0254 7710",
+            " 4821 1937>0254 7710",
+            " 4821 1937 0254>7710",
+        ]
+        for selected, line in enumerate(expected):
+            with self.subTest(selected=selected):
+                self.assertEqual(self.approval(ID, DIGEST, "production", selected=selected), 1)
+                self.assertEqual(self.shown()[7], line)
+
+    def test_lines_are_shown_in_upper_case(self):
+        lines = (ctypes.c_char_p * 8)(b"enter pin", None, b"pin: * 3 _ _ _ _",
+                                      None, None, None, None, None)
+        self.assertEqual(self.lib.display_lines(lines), 1)
+        self.assertEqual(self.shown(), ["ENTER PIN", "", "PIN: * 3 _ _ _ _"] + [""] * 5)
 
     def test_failed_display_refuses_the_request(self):
         self.set("stub_fail", 1)
-        self.assertEqual(self.request(ID, DIGEST, "production"), 0)
+        self.assertEqual(self.approval(ID, DIGEST, "production"), 0)
 
-    def test_without_display_requests_are_allowed_and_nothing_is_drawn(self):
+    def test_without_display_nothing_can_be_approved(self):
         self.set("stub_present", 0)
         self.assertEqual(self.lib.display_init(), 0)
         frames = self.get("stub_frames")
-        self.assertEqual(self.request(ID, DIGEST, "production"), 1)
-        self.lib.display_idle()
-        self.lib.display_result(b"APPROVED", None)
+        self.assertEqual(self.approval(ID, DIGEST, "production"), 0)
         self.assertEqual(self.get("stub_frames"), frames)
 
     def test_malformed_fields_are_not_drawn(self):
-        self.assertEqual(self.request("short", DIGEST, "production"), 0)
-        self.assertEqual(self.request(ID, "ab", "production"), 0)
+        frames = self.get("stub_frames")
+        self.assertEqual(self.approval("short", DIGEST, "production"), 0)
+        self.assertEqual(self.approval(ID, "ab", "production"), 0)
+        self.assertEqual(self.get("stub_frames"), frames)
 
 
 if __name__ == "__main__":

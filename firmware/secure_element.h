@@ -27,7 +27,8 @@ uint32_t se_counter(void);
 /* Asks the secure element to show the (validated) request for approval
  * on its own display. Returns 0 if it is now pending there; otherwise the
  * error code for "ERR <code>": NO_KEY, LOCKED (the PIN has not been
- * entered), BUSY or SECURE_ELEMENT_FAILURE. */
+ * entered), BUSY, DISPLAY_FAILURE (it cannot show the request) or
+ * SECURE_ELEMENT_FAILURE. */
 const char *se_request(const char *request_id, const char *digest, const char *target,
                        const char *expires_at);
 

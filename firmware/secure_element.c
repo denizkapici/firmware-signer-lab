@@ -207,6 +207,9 @@ const char *se_request(const char *request_id, const char *digest, const char *t
     if (starts_with(reply, "ERR NO_KEY")) {
         return "NO_KEY";
     }
+    if (starts_with(reply, "ERR UI_FAILURE")) {
+        return "DISPLAY_FAILURE";
+    }
     return "SECURE_ELEMENT_FAILURE";
 }
 

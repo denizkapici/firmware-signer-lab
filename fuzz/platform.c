@@ -7,7 +7,6 @@
 #include <string.h>
 #include <sys/mman.h>
 
-#include "display.h"
 #include "flash.h"
 #include "gpio.h"
 #include "image.h"
@@ -233,7 +232,6 @@ void uart_write_u32(uint32_t value)
 
 /* --- GPIO, time, RNG ------------------------------------------------------ */
 
-int fuzz_button;
 int fuzz_led;
 int fuzz_rng_fail;
 uint32_t fuzz_rng_state = 1u;
@@ -242,11 +240,6 @@ volatile uint32_t system_milliseconds;
 void led_set(int on)
 {
     fuzz_led = on != 0;
-}
-
-int button_pressed(void)
-{
-    return fuzz_button;
 }
 
 void watchdog_kick(void)
@@ -267,28 +260,6 @@ int rng_fill(uint8_t *bytes, uint32_t length)
         bytes[i] = (uint8_t)fuzz_rng_state;
     }
     return !fuzz_rng_fail;
-}
-
-/* --- display ---------------------------------------------------------------- */
-
-int fuzz_display_present = 1;
-int fuzz_display_fail;
-int fuzz_display_frames;
-char fuzz_display_shown[8][22];
-
-int display_hardware_init(void)
-{
-    return fuzz_display_present;
-}
-
-int display_hardware_show(const display_text text)
-{
-    if (fuzz_display_fail) {
-        return 0;
-    }
-    memcpy(fuzz_display_shown, text, sizeof(fuzz_display_shown));
-    ++fuzz_display_frames;
-    return 1;
 }
 
 /* --- secure element link ------------------------------------------------- */

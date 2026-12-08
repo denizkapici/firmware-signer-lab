@@ -9,7 +9,6 @@ Test Teardown     Test Teardown
 Ed25519 RFC Vector And Rejection Checks Should Pass On Cortex M4
     Reset Emulation
     Execute Command    mach create "CryptoTest"
-    Execute Command    include @${CURDIR}/../simulation/SSD1306.cs
     Execute Command    machine LoadPlatformDescription @${CURDIR}/../simulation/signer.repl
     Execute Command    sysbus LoadELF @${CURDIR}/../firmware/build/crypto-test.elf
     Execute Command    emulation RunFor "2.0"

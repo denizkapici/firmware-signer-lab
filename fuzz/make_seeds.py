@@ -20,7 +20,7 @@ from signer_lab import firmware_image
 OVERFLOW, WAIT_25MS, CHOOSE, WAIT_31S = b"\xfc", b"\xfd", b"\xfe", b"\xff"
 WRONG_CODE = b"\xf9"      # the person chooses another code
 LOCK = b"\xf8"            # the secure element locks or unlocks
-DISPLAY_FAILS = b"\xfb"   # toggles display failure
+DISPLAY_FAILS = b"\xfb"   # toggles the secure element display failing
 LINK_DOWN = b"\xfa"       # toggles the secure element link
 
 FUZZ_IMAGE_KEY = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))

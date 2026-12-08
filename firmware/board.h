@@ -37,13 +37,9 @@
 #define RCC_CSR_RMVF    (1u << 24)
 #define RCC_CSR_IWDGRST (1u << 29)
 
-/* GPIOA: approval button on PA0 */
-#define GPIOA_MODER  REG32(0x40020000u)
-#define GPIOA_PUPDR  REG32(0x4002000Cu)
-#define GPIOA_IDR    REG32(0x40020010u)
-
-/* GPIOB: I2C1 SCL/SDA on PB6/PB7 (display); secure element encoder on
- * PB12-PB14 */
+/* GPIOB: on the secure element, I2C1 SCL/SDA on PB6/PB7 (its display)
+ * and the encoder on PB12-PB14; on the signer MCU, USART3 on PB10/PB11
+ * (the link to the secure element) */
 #define GPIOB_MODER   REG32(0x40020400u)
 #define GPIOB_OTYPER  REG32(0x40020404u)
 #define GPIOB_OSPEEDR REG32(0x40020408u)

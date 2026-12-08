@@ -304,13 +304,16 @@ int ui_approval_start(const char *request_id, const char *digest, const char *ta
         filled |= 1u << i;
     }
 
+    /* Nothing can be approved that the display does not show. */
+    selected = 0u;
+    if (!display_approval(request_id, digest, target, codes, selected)) {
+        return 0;
+    }
     approval_id = request_id;
     approval_digest = digest;
     approval_target = target;
-    selected = 0u;
     approval_started = now;
     state = UI_APPROVE;
-    show();
     return 1;
 }
 
