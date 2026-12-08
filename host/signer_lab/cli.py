@@ -10,6 +10,7 @@ from pathlib import Path
 
 from . import firmware_image, firmware_update, minisign
 from .keys import key_id, load_trusted_key, parse_public_key, save_public_key
+from .policy import load_policy
 from .protocol import (
     Operation,
     approval_lines,
@@ -17,7 +18,17 @@ from .protocol import (
     confirmation_code,
     sha256_file,
 )
-from .receipt import load_receipt, save_receipt, verify_receipt
+from .receipt import (
+    load_device_receipts,
+    load_operation,
+    load_receipt,
+    receipt_kind,
+    save_operation,
+    save_quorum_receipt,
+    save_receipt,
+    verify_quorum_receipt,
+    verify_receipt,
+)
 from .store import Approval, ApprovalStore
 from .transport import Connection, TransportError, exchange_command, query
 
@@ -32,10 +43,23 @@ NOT_ACCEPTED_REASONS = {
 }
 
 
-def add_trust_options(parser):
-    parser.add_argument(
-        "--public-key-file", type=Path, required=True,
-        help="enrolled device public key (from 'signer-lab enroll')",
+def add_trust_options(parser, policy=False):
+    """--public-key-file (one enrolled device); with policy=True, or
+    --policy (M-of-N, see docs/m-of-n.md) instead."""
+    if not policy:
+        parser.add_argument(
+            "--public-key-file", type=Path, required=True,
+            help="enrolled device public key (from 'signer-lab enroll')",
+        )
+        return
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument(
+        "--public-key-file", type=Path,
+        help="enrolled device public key (one device approves)",
+    )
+    group.add_argument(
+        "--policy", type=Path,
+        help="approval policy: which devices approve each target, and how many",
     )
 
 
@@ -71,26 +95,27 @@ def command_enroll(args):
 
 
 def command_request(args):
-    """Print the REQUEST3 line for manual use (no state is recorded)."""
-    operation = new_operation(args.file, args.target, args.request_id, args.ttl, time.time())
+    """Print the REQUEST3 line. With --database the operation is registered,
+    with --out it is written for the approvers (M-of-N)."""
+    if args.out is not None and args.out.exists():
+        raise FileExistsError(f"Operation file already exists: {args.out}")
+    now = time.time()
+    operation = new_operation(args.file, args.target, args.request_id, args.ttl, now)
+    if args.database is not None:
+        ApprovalStore(args.database).register(
+            operation.request_id, operation.digest, operation.target,
+            now=now, expires_at=operation.expires_at,
+        )
+    if args.out is not None:
+        save_operation(args.out, operation)
+        print(f"Operation saved: {args.out}")
     print(operation.request_line())
     return EXIT_OK
 
 
-def command_approve(args):
-    """Register, ask the device, verify, consume, and save a receipt."""
-    key = trusted_key(args)
-    if args.receipt_out is not None and args.receipt_out.exists():
-        raise FileExistsError(f"Receipt already exists: {args.receipt_out}")
-
-    now = time.time()
-    operation = new_operation(args.file, args.target, args.request_id, args.ttl, now)
-    store = ApprovalStore(args.database)
-    store.register(
-        operation.request_id, operation.digest, operation.target,
-        now=now, expires_at=operation.expires_at,
-    )
-
+def ask_device(port, operation, key, timeout):
+    """Show the code, send REQUEST3, wait for the person's choice. Returns
+    the verified response (APPROVED3 or another final status)."""
     def classify(line):
         status = check_response(line, operation, key).status
         return "PENDING" if status == "PENDING3" else status
@@ -109,10 +134,35 @@ def command_approve(args):
             print(f"  {text}", flush=True)
     print("If it shows anything else, do not choose this code: let it time out.", flush=True)
 
-    line = exchange_command(args.port, operation.request_line(), args.timeout, classify)
+    line = exchange_command(port, operation.request_line(), timeout, classify)
     response = check_response(line, operation, key)
     if response.status != "APPROVED3":
         print(f"NOT ACCEPTED: {response.status}{NOT_ACCEPTED_REASONS.get(response.status, '')}")
+    return response
+
+
+def command_approve(args):
+    """Ask one device. Without --operation: register, ask, verify, consume
+    (one device approves). With --operation: only ask and save this
+    device's receipt; 'accept' combines the receipts (M-of-N)."""
+    key = trusted_key(args)
+    if args.receipt_out is not None and args.receipt_out.exists():
+        raise FileExistsError(f"Receipt already exists: {args.receipt_out}")
+    if args.operation is not None:
+        return approve_operation(args, key)
+    if args.file is None or args.database is None or args.target is None:
+        raise ValueError("approve needs FILE, --database and --target (or --operation).")
+
+    now = time.time()
+    operation = new_operation(args.file, args.target, args.request_id, args.ttl, now)
+    store = ApprovalStore(args.database)
+    store.register(
+        operation.request_id, operation.digest, operation.target,
+        now=now, expires_at=operation.expires_at,
+    )
+
+    response = ask_device(args.port, operation, key, args.timeout)
+    if response.status != "APPROVED3":
         return EXIT_NOT_APPROVED
 
     # Refuse to consume if the file changed while waiting for the person.
@@ -137,11 +187,50 @@ def command_approve(args):
     return EXIT_OK
 
 
+def approve_operation(args, key):
+    """One approver's part of an M-of-N approval: nothing is consumed."""
+    if args.receipt_out is None:
+        raise ValueError("approve --operation needs --receipt-out.")
+    if args.database is not None or args.request_id is not None:
+        raise ValueError("approve --operation takes the operation from the file only.")
+    operation = load_operation(args.operation)
+    if args.target is not None and args.target != operation.target:
+        raise ValueError("The operation is for another target.")
+    if args.file is not None and sha256_file(args.file) != operation.digest:
+        raise ValueError("File digest does not match the operation.")
+    if operation.expires_at <= time.time():
+        raise ValueError("The operation has expired.")
+
+    response = ask_device(args.port, operation, key, args.timeout)
+    if response.status != "APPROVED3":
+        return EXIT_NOT_APPROVED
+    save_receipt(args.receipt_out, response, trusted_key=key)
+    print(f"APPROVED3 {operation.request_id} counter={response.counter} by {key_id(key)}")
+    print(f"Receipt saved: {args.receipt_out} (not consumed: 'accept' combines receipts)")
+    return EXIT_OK
+
+
 def command_accept(args):
-    """Consume a registered approval using a receipt (single use)."""
-    key = trusted_key(args)
-    response = load_receipt(args.receipt, trusted_key=key)
-    operation = response.operation
+    """Consume a registered operation once: with --public-key-file one
+    device receipt; with --policy the device receipts that meet the policy."""
+    if args.policy is None:
+        if len(args.receipt) != 1:
+            raise ValueError("With --public-key-file, give exactly one --receipt.")
+        key = trusted_key(args)
+        response = load_receipt(args.receipt[0], trusted_key=key)
+        operation = response.operation
+        approvals = [Approval(key, response.counter, response.signature)]
+        allowed, required, names = {key}, 1, [key_id(key)]
+    else:
+        if args.receipt_out is not None and args.receipt_out.exists():
+            raise FileExistsError(f"Receipt already exists: {args.receipt_out}")
+        policy = load_policy(args.policy)
+        operation, approvals = load_device_receipts(args.receipt, policy=policy)
+        names = policy.check_quorum(
+            operation.target, [approval.trusted_key for approval in approvals]
+        )
+        allowed = set(policy.approver_keys(operation.target).values())
+        required = policy.rule(operation.target).required
 
     if operation.target != args.target:
         raise ValueError("Receipt was issued for another target.")
@@ -150,28 +239,64 @@ def command_accept(args):
 
     ApprovalStore(args.database).consume(
         operation.request_id, operation.digest, operation.target,
-        expires_at=operation.expires_at,
-        approvals=[Approval(key, response.counter, response.signature)],
-        allowed_keys={key}, required=1,
+        expires_at=operation.expires_at, approvals=approvals,
+        allowed_keys=allowed, required=required,
     )
+    if args.policy is not None and args.receipt_out is not None:
+        save_quorum_receipt(args.receipt_out, operation, approvals)
+        print(f"Receipt saved: {args.receipt_out}")
+    counters = ",".join(str(approval.counter) for approval in approvals)
     print(
         f"ACCEPTED3 {operation.request_id} {operation.digest} {operation.target} "
-        f"counter={response.counter}"
+        f"counter={counters}"
     )
+    if args.policy is not None:
+        print(f"Approved by {', '.join(names)} (policy sha256 {policy.sha256[:16]}).")
     return EXIT_OK
 
 
 def command_verify(args):
     """Offline check of a receipt. Does not consume anything."""
-    key = trusted_key(args)
-    response = verify_receipt(args.file, args.receipt, trusted_key=key, target=args.target)
-    operation = response.operation
-    print(
-        f"VALID {operation.request_id} {operation.digest} {operation.target} "
-        f"{operation.expires_at} counter={response.counter}"
-    )
-    print(f"File digest and Ed25519 signature verified with {key_id(key)}.")
+    if args.policy is None:
+        key = trusted_key(args)
+        response = verify_receipt(args.file, args.receipt, trusted_key=key,
+                                  target=args.target)
+        operation = response.operation
+        print(
+            f"VALID {operation.request_id} {operation.digest} {operation.target} "
+            f"{operation.expires_at} counter={response.counter}"
+        )
+        print(f"File digest and Ed25519 signature verified with {key_id(key)}.")
+    else:
+        policy = load_policy(args.policy)
+        if receipt_kind(args.receipt) == "quorum":
+            operation, approvals, names = verify_quorum_receipt(
+                args.file, args.receipt, policy=policy, target=args.target,
+            )
+        else:
+            operation, approvals = load_device_receipts([args.receipt], policy=policy)
+            names = policy.check_quorum(operation.target, [approvals[0].trusted_key])
+            verify_receipt(args.file, args.receipt, trusted_key=approvals[0].trusted_key,
+                           target=args.target)
+        counters = ",".join(str(approval.counter) for approval in approvals)
+        print(
+            f"VALID {operation.request_id} {operation.digest} {operation.target} "
+            f"{operation.expires_at} counter={counters}"
+        )
+        print(f"File digest and signatures verified; approved by {', '.join(names)}, "
+              f"as the policy requires (sha256 {policy.sha256[:16]}).")
     print("Note: this does not prove the approval is unused; use 'accept' for that.")
+    return EXIT_OK
+
+
+def command_policy_check(args):
+    """Parse a policy strictly and print what it allows."""
+    policy = load_policy(args.policy)
+    print(f"POLICY sha256 {policy.sha256}")
+    for name, key in policy.devices.items():
+        print(f"DEVICE {name} {key_id(key)}")
+    for target, rule in policy.targets.items():
+        print(f"TARGET {target} {rule.required} of {', '.join(rule.approvers)}")
     return EXIT_OK
 
 
@@ -344,18 +469,24 @@ def build_parser():
     enroll.add_argument("--timeout", type=positive_finite, default=10.0)
     enroll.set_defaults(handler=command_enroll)
 
-    request = commands.add_parser("request", help="print a REQUEST3 line for a file")
+    request = commands.add_parser(
+        "request", help="create an operation (print it, register it, write it)"
+    )
     request.add_argument("file", type=Path)
     request.add_argument("--target", required=True)
     request.add_argument("--request-id")
     request.add_argument("--ttl", type=ttl_seconds, default=300)
+    request.add_argument("--database", type=Path, help="register the operation")
+    request.add_argument("--out", type=Path, help="write the operation file for approvers")
     request.set_defaults(handler=command_request)
 
     approve = commands.add_parser("approve", help="request device approval for a file")
-    approve.add_argument("file", type=Path)
+    approve.add_argument("file", type=Path, nargs="?")
     approve.add_argument("--port", required=True, help="serial/PTY path, e.g. /tmp/signer-uart")
-    approve.add_argument("--database", type=Path, required=True)
-    approve.add_argument("--target", required=True)
+    approve.add_argument("--operation", type=Path,
+                         help="approve this operation file (M-of-N): save a receipt only")
+    approve.add_argument("--database", type=Path)
+    approve.add_argument("--target")
     approve.add_argument("--request-id")
     approve.add_argument("--ttl", type=ttl_seconds, default=300)
     approve.add_argument("--timeout", type=positive_finite, default=60.0)
@@ -363,20 +494,29 @@ def build_parser():
     add_trust_options(approve)
     approve.set_defaults(handler=command_approve)
 
-    accept = commands.add_parser("accept", help="consume an approval receipt once")
+    accept = commands.add_parser("accept", help="consume an approval once (receipts)")
     accept.add_argument("file", type=Path)
-    accept.add_argument("--receipt", type=Path, required=True)
+    accept.add_argument("--receipt", type=Path, required=True, action="append",
+                        help="device receipt; repeat for each device (with --policy)")
     accept.add_argument("--database", type=Path, required=True)
     accept.add_argument("--target", required=True)
-    add_trust_options(accept)
+    accept.add_argument("--receipt-out", type=Path,
+                        help="with --policy: write the combined (quorum) receipt")
+    add_trust_options(accept, policy=True)
     accept.set_defaults(handler=command_accept)
 
     verify = commands.add_parser("verify", help="verify a receipt offline")
     verify.add_argument("file", type=Path)
     verify.add_argument("--receipt", type=Path, required=True)
     verify.add_argument("--target")
-    add_trust_options(verify)
+    add_trust_options(verify, policy=True)
     verify.set_defaults(handler=command_verify)
+
+    policy = commands.add_parser("policy", help="approval policies (M-of-N)")
+    policy_commands = policy.add_subparsers(dest="policy_command", required=True)
+    policy_check = policy_commands.add_parser("check", help="validate and show a policy")
+    policy_check.add_argument("policy", type=Path)
+    policy_check.set_defaults(handler=command_policy_check)
 
     firmware = commands.add_parser("firmware", help="signed images for the secure bootloader")
     firmware_commands = firmware.add_subparsers(dest="firmware_command", required=True)

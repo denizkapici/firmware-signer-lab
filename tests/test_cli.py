@@ -250,5 +250,165 @@ class CliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertEqual(key.read_text(), "keep")
 
+class MofNCliTests(unittest.TestCase):
+    """M-of-N with the CLI: request, one receipt per device, accept with a policy."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.file = self.root / "firmware.bin"
+        self.file.write_bytes(b"m-of-n test firmware")
+        self.database = self.root / "approvals.sqlite3"
+        self.operation = self.root / "operation.json"
+        self.devices = {name: Ed25519PrivateKey.generate() for name in ("alice", "bob", "lab")}
+        self.keys = {name: raw_public_key(key) for name, key in self.devices.items()}
+        self.policy = self.root / "policy.json"
+        self.policy.write_text(json.dumps({
+            "version": 1,
+            "devices": {name: key.hex() for name, key in self.keys.items()},
+            "targets": {
+                "staging": {"approvers": ["alice", "bob", "lab"], "required": 1},
+                "production": {"approvers": ["alice", "bob"], "required": 2},
+            },
+        }))
+
+    def run_cli(self, *arguments):
+        env = {"PYTHONPATH": str(helpers.ROOT / "host")}
+        return subprocess.run(
+            [*CLI, *map(str, arguments)],
+            capture_output=True, text=True, timeout=20, env=env,
+        )
+
+    def request(self, target="production"):
+        result = self.run_cli(
+            "request", self.file, "--target", target, "--request-id", "c" * 32,
+            "--database", self.database, "--out", self.operation,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        document = json.loads(self.operation.read_text())
+        return (document["request_id"], document["digest"], document["target"],
+                document["expires_at"])
+
+    def receipt(self, name, fields, counter=1):
+        path = self.root / f"{name}.json"
+        response = parse_response(signed_line(self.devices[name], fields, counter))
+        save_receipt(path, response, trusted_key=self.keys[name])
+        return path
+
+    def test_policy_check_lists_devices_and_targets(self):
+        result = self.run_cli("policy", "check", self.policy)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("DEVICE bob ED25519-SHA256-", result.stdout)
+        self.assertIn("TARGET production 2 of alice, bob", result.stdout)
+        self.policy.write_text('{"version": 1}')
+        self.assertEqual(self.run_cli("policy", "check", self.policy).returncode, 1)
+
+    def test_request_registers_and_writes_the_operation(self):
+        fields = self.request()
+        self.assertEqual(fields[:3], ("c" * 32, sha256_file(self.file), "production"))
+        again = self.run_cli(
+            "request", self.file, "--target", "production", "--request-id", "c" * 32,
+            "--database", self.database,
+        )
+        self.assertEqual(again.returncode, 1)
+        self.assertIn("already registered", again.stderr)
+
+    def accept(self, *receipts, target="production", receipt_out=None):
+        arguments = ["accept", self.file, "--database", self.database, "--target", target,
+                     "--policy", self.policy]
+        for receipt in receipts:
+            arguments += ["--receipt", receipt]
+        if receipt_out is not None:
+            arguments += ["--receipt-out", receipt_out]
+        return self.run_cli(*arguments)
+
+    def test_two_devices_meet_the_policy_once(self):
+        fields = self.request()
+        alice, bob = self.receipt("alice", fields, 4), self.receipt("bob", fields, 9)
+        quorum = self.root / "quorum.json"
+        result = self.accept(alice, bob, receipt_out=quorum)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("counter=4,9", result.stdout)
+        self.assertIn("Approved by alice, bob", result.stdout)
+        self.assertEqual(self.accept(alice, bob).returncode, 1)
+
+        verify = self.run_cli("verify", self.file, "--receipt", quorum,
+                              "--policy", self.policy, "--target", "production")
+        self.assertEqual(verify.returncode, 0, verify.stderr)
+        self.assertIn("approved by alice, bob", verify.stdout)
+
+    def test_too_few_or_wrong_devices_leave_the_operation_pending(self):
+        fields = self.request()
+        alice, bob = self.receipt("alice", fields), self.receipt("bob", fields)
+        lab = self.receipt("lab", fields)
+        for receipts in ((alice,), (alice, lab), (alice, alice)):
+            with self.subTest(receipts=[path.stem for path in receipts]):
+                result = self.accept(*receipts)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("needs 2", result.stderr)
+        self.assertEqual(self.accept(alice, bob).returncode, 0)
+
+    def test_one_device_receipt_does_not_verify_for_production(self):
+        fields = self.request()
+        alice = self.receipt("alice", fields)
+        result = self.run_cli("verify", self.file, "--receipt", alice, "--policy", self.policy)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("needs 2", result.stderr)
+
+    def test_staging_needs_one_device(self):
+        fields = self.request(target="staging")
+        result = self.accept(self.receipt("lab", fields), target="staging")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Approved by lab", result.stdout)
+
+    def test_unknown_target_cannot_be_accepted(self):
+        fields = self.request(target="qa")
+        result = self.accept(self.receipt("alice", fields), self.receipt("bob", fields),
+                             target="qa")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not in the policy", result.stderr)
+
+    def test_approve_operation_saves_a_receipt_without_consuming(self):
+        fields = self.request()
+        key_file = self.root / "alice.hex"
+        key_file.write_text(self.keys["alice"].hex() + "\n")
+        master, slave = pty.openpty()
+        received = bytearray()
+
+        def device():
+            deadline = time.monotonic() + 10
+            while b"\n" not in received and time.monotonic() < deadline:
+                if select.select([master], [], [], 0.1)[0]:
+                    received.extend(os.read(master, 1024))
+            asked = received.decode("ascii").strip().split(" ")[1:]
+            asked[3] = int(asked[3])
+            answer = f"PENDING3 {helpers.fields_text(asked)}\r\n"
+            answer += signed_line(self.devices["alice"], asked, 12) + "\r\n"
+            os.write(master, answer.encode("ascii"))
+
+        worker = threading.Thread(target=device, daemon=True)
+        worker.start()
+        receipt = self.root / "alice-receipt.json"
+        try:
+            result = self.run_cli(
+                "approve", "--operation", self.operation, "--port", os.ttyname(slave),
+                "--public-key-file", key_file, "--receipt-out", receipt, "--timeout", "5",
+            )
+        finally:
+            worker.join(timeout=5)
+            os.close(slave)
+            os.close(master)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(received.decode().strip(), "REQUEST3 " + helpers.fields_text(fields))
+        self.assertIn("CODE ", result.stdout)
+        self.assertIn("not consumed", result.stdout)
+        # Not consumed: the operation still needs bob too.
+        self.assertEqual(self.accept(receipt).returncode, 1)
+        result = self.accept(receipt, self.receipt("bob", fields))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("counter=12,1", result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()
