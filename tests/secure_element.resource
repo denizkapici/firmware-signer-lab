@@ -9,6 +9,11 @@ Library           String
 *** Variables ***
 # The PIN the tests set. Zeros: entering it needs no turns, only presses.
 ${TEST_PIN}       000000
+# The board the keywords work on: its two machines and the UART hub between
+# them. Tests with several boards change these with Use Board.
+${SE_MACHINE}     SecureElement
+${SIGNER_MACHINE}    SignerLab
+${SE_LINK}        selink
 
 *** Keywords ***
 Create Secure Element
@@ -17,7 +22,7 @@ Create Secure Element
     # Run the machines in one thread, in turn: with parallel execution
     # Renode 1.17 can deadlock when two machines exchange UART bytes.
     Execute Command    emulation SetGlobalSerialExecution true
-    Execute Command    mach create "SecureElement"
+    Execute Command    mach create "${SE_MACHINE}"
     Execute Command    include @${CURDIR}/../simulation/SSD1306.cs
     Execute Command    machine LoadPlatformDescription @${CURDIR}/../simulation/secure-element.repl
     Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-16k.bin 0x08008000
@@ -28,20 +33,28 @@ Create Secure Element
     Execute Command    macro reset "sysbus LoadELF @${CURDIR}/../firmware/build/secure-element.elf"
     Execute Command    runMacro $reset
 
+Use Board
+    [Documentation]    Makes the keywords below work on another board
+    ...                (its machines may not exist yet).
+    [Arguments]    ${se_machine}    ${signer_machine}    ${se_link}
+    Set Test Variable    ${SE_MACHINE}    ${se_machine}
+    Set Test Variable    ${SIGNER_MACHINE}    ${signer_machine}
+    Set Test Variable    ${SE_LINK}    ${se_link}
+
 Connect Secure Element
-    [Documentation]    Call with the signer machine ("SignerLab") selected.
-    Execute Command    emulation CreateUARTHub "selink"
-    Execute Command    connector Connect sysbus.usart3 selink
-    Execute Command    mach set "SecureElement"
-    Execute Command    connector Connect sysbus.uart4 selink
-    Execute Command    mach set "SignerLab"
+    [Documentation]    Call with the signer machine selected.
+    Execute Command    emulation CreateUARTHub "${SE_LINK}"
+    Execute Command    connector Connect sysbus.usart3 ${SE_LINK}
+    Execute Command    mach set "${SE_MACHINE}"
+    Execute Command    connector Connect sysbus.uart4 ${SE_LINK}
+    Execute Command    mach set "${SIGNER_MACHINE}"
 
 On Secure Element
     [Documentation]    Runs a monitor command on the secure element machine.
     [Arguments]    ${command}
-    Execute Command    mach set "SecureElement"
+    Execute Command    mach set "${SE_MACHINE}"
     ${result}=    Execute Command    ${command}
-    Execute Command    mach set "SignerLab"
+    Execute Command    mach set "${SIGNER_MACHINE}"
     RETURN    ${result}
 
 Power Cycle
