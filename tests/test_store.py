@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 import helpers  # noqa: F401  (makes signer_lab importable)
 from signer_lab.protocol import approval_message
-from signer_lab.store import ApprovalError, ApprovalStore
+from signer_lab.store import Approval, ApprovalError, ApprovalStore
 
 
 class ApprovalStoreTests(unittest.TestCase):
@@ -30,8 +30,7 @@ class ApprovalStoreTests(unittest.TestCase):
         )
         self.signature = self.sign()
         self.store.register(
-            self.request_id, self.digest, self.target,
-            now=100, expires_at=200, trusted_key=self.public_key,
+            self.request_id, self.digest, self.target, now=100, expires_at=200,
         )
 
     def sign(self, **changes):
@@ -45,18 +44,23 @@ class ApprovalStoreTests(unittest.TestCase):
         fields.update(changes)
         return self.private_key.sign(approval_message(**fields))
 
-    def consume(self, **changes):
+    def consume(self, counter=1, signature=None, store=None, **changes):
+        """One approval by this test's key, which is the only one allowed."""
         values = {
             "request_id": self.request_id,
             "digest": self.digest,
             "target": self.target,
             "now": 150,
             "expires_at": 200,
-            "counter": 1,
-            "signature": self.signature,
+            "approvals": [Approval(
+                self.public_key, counter,
+                self.signature if signature is None else signature,
+            )],
+            "allowed_keys": {self.public_key},
+            "required": 1,
         }
         values.update(changes)
-        self.store.consume(**values)
+        (store or self.store).consume(**values)
 
     def test_approval_can_only_be_consumed_once(self):
         self.consume()
@@ -67,10 +71,7 @@ class ApprovalStoreTests(unittest.TestCase):
         self.consume()
         reopened = ApprovalStore(self.path)
         with self.assertRaises(ApprovalError):
-            reopened.consume(
-                self.request_id, self.digest, self.target, now=151,
-                expires_at=200, counter=1, signature=self.signature,
-            )
+            self.consume(store=reopened, now=151)
 
     def test_expired_approval_is_rejected(self):
         for now in (200, 201):
@@ -97,8 +98,7 @@ class ApprovalStoreTests(unittest.TestCase):
         self.consume()
         with self.assertRaises(ApprovalError):
             self.store.register(
-                self.request_id, self.digest, self.target,
-                now=150, expires_at=300, trusted_key=self.public_key,
+                self.request_id, self.digest, self.target, now=150, expires_at=300,
             )
         with self.assertRaises(ApprovalError):
             self.consume(now=160)
@@ -134,7 +134,6 @@ class ApprovalStoreTests(unittest.TestCase):
                 "target": self.target,
                 "now": 100,
                 "expires_at": 200,
-                "trusted_key": self.public_key,
             }
             values.update(changes)
             with self.subTest(changes=changes):
@@ -192,12 +191,10 @@ class ApprovalStoreTests(unittest.TestCase):
 
     def register_and_consume(self, request_id, counter, now=150):
         self.store.register(
-            request_id, self.digest, self.target,
-            now=100, expires_at=200, trusted_key=self.public_key,
+            request_id, self.digest, self.target, now=100, expires_at=200,
         )
-        self.store.consume(
-            request_id, self.digest, self.target, now=now, expires_at=200,
-            counter=counter,
+        self.consume(
+            request_id=request_id, now=now, counter=counter,
             signature=self.sign(request_id=request_id, counter=counter),
         )
 
@@ -216,9 +213,9 @@ class ApprovalStoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ApprovalError, "not newer"):
             self.register_and_consume("d" * 32, 3)
         # The same request can still be accepted with a valid newer counter.
-        self.store.consume(
-            "d" * 32, self.digest, self.target, now=150, expires_at=200,
-            counter=7, signature=self.sign(request_id="d" * 32, counter=7),
+        self.consume(
+            request_id="d" * 32, counter=7,
+            signature=self.sign(request_id="d" * 32, counter=7),
         )
 
     def test_counters_are_tracked_per_device(self):
@@ -228,13 +225,13 @@ class ApprovalStoreTests(unittest.TestCase):
             serialization.Encoding.Raw, serialization.PublicFormat.Raw,
         )
         self.store.register(
-            "e" * 32, self.digest, self.target,
-            now=100, expires_at=200, trusted_key=other_public,
+            "e" * 32, self.digest, self.target, now=100, expires_at=200,
         )
         message = approval_message("e" * 32, self.digest, self.target, 200, 1)
-        self.store.consume(
-            "e" * 32, self.digest, self.target, now=150, expires_at=200,
-            counter=1, signature=other.sign(message),
+        self.consume(
+            request_id="e" * 32,
+            approvals=[Approval(other_public, 1, other.sign(message))],
+            allowed_keys={other_public},
         )
         self.assertEqual(self.store.last_counter(other_public), 1)
         self.assertEqual(self.store.last_counter(self.public_key), 9)
@@ -250,12 +247,103 @@ class ApprovalStoreTests(unittest.TestCase):
         old = Path(self.path).with_name("old.sqlite3")
         connection = sqlite3.connect(old)
         connection.execute(
-            "CREATE TABLE approvals (request_id TEXT PRIMARY KEY, trusted_key BLOB)"
+            "CREATE TABLE approvals (request_id TEXT PRIMARY KEY, state TEXT)"
         )
         connection.commit()
         connection.close()
         with self.assertRaisesRegex(ApprovalError, "Old database schema"):
             ApprovalStore(old)
+
+
+class QuorumTests(unittest.TestCase):
+    """M-of-N: one operation consumed with approvals from several devices."""
+
+    request_id = "f" * 32
+    digest = "c" * 64
+    target = "production"
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = ApprovalStore(Path(directory.name) / "approvals.sqlite3")
+        self.devices = [Ed25519PrivateKey.generate() for _ in range(3)]
+        self.keys = [
+            device.public_key().public_bytes(
+                serialization.Encoding.Raw, serialization.PublicFormat.Raw,
+            )
+            for device in self.devices
+        ]
+        self.store.register(
+            self.request_id, self.digest, self.target, now=100, expires_at=200,
+        )
+
+    def approval(self, index, counter=1, signer=None):
+        message = approval_message(
+            self.request_id, self.digest, self.target, 200, counter,
+        )
+        signer = self.devices[index] if signer is None else signer
+        return Approval(self.keys[index], counter, signer.sign(message))
+
+    def consume(self, approvals, required=2, allowed=None):
+        self.store.consume(
+            self.request_id, self.digest, self.target, now=150, expires_at=200,
+            approvals=approvals, required=required,
+            allowed_keys=set(self.keys) if allowed is None else allowed,
+        )
+
+    def test_two_of_three_devices_consume_once(self):
+        self.consume([self.approval(0, counter=4), self.approval(2, counter=9)])
+        self.assertEqual(self.store.approvers(self.request_id), [self.keys[0], self.keys[2]])
+        self.assertEqual(self.store.last_counter(self.keys[0]), 4)
+        self.assertEqual(self.store.last_counter(self.keys[2]), 9)
+        self.assertEqual(self.store.last_counter(self.keys[1]), 0)
+        with self.assertRaisesRegex(ApprovalError, "already consumed"):
+            self.consume([self.approval(0, counter=5), self.approval(1, counter=5)])
+
+    def test_too_few_approvals_are_refused(self):
+        with self.assertRaisesRegex(ApprovalError, "needs 2"):
+            self.consume([self.approval(0)])
+        self.consume([self.approval(0), self.approval(1)])
+
+    def test_one_device_counts_once(self):
+        with self.assertRaisesRegex(ApprovalError, "twice"):
+            self.consume([self.approval(0, counter=1), self.approval(0, counter=2)])
+        self.consume([self.approval(0, counter=3), self.approval(1)])
+
+    def test_device_that_is_not_allowed_is_refused(self):
+        with self.assertRaisesRegex(ApprovalError, "not allowed"):
+            self.consume(
+                [self.approval(0), self.approval(2)],
+                allowed={self.keys[0], self.keys[1]},
+            )
+        self.consume([self.approval(0), self.approval(1)])
+
+    def test_one_bad_signature_refuses_all_and_changes_nothing(self):
+        forged = self.approval(1, signer=Ed25519PrivateKey.generate())
+        with self.assertRaisesRegex(ApprovalError, "signature"):
+            self.consume([self.approval(0, counter=7), forged])
+        self.assertEqual(self.store.last_counter(self.keys[0]), 0)
+        self.assertEqual(self.store.approvers(self.request_id), [])
+        self.consume([self.approval(0, counter=7), self.approval(1)])
+
+    def test_one_old_counter_refuses_all_and_changes_nothing(self):
+        self.store.register("1" * 32, self.digest, self.target, now=100, expires_at=200)
+        message = approval_message("1" * 32, self.digest, self.target, 200, 8)
+        self.store.consume(
+            "1" * 32, self.digest, self.target, now=150, expires_at=200,
+            approvals=[Approval(self.keys[1], 8, self.devices[1].sign(message))],
+            allowed_keys={self.keys[1]}, required=1,
+        )
+        with self.assertRaisesRegex(ApprovalError, "not newer"):
+            self.consume([self.approval(0, counter=3), self.approval(1, counter=8)])
+        self.assertEqual(self.store.last_counter(self.keys[0]), 0)
+        self.consume([self.approval(0, counter=3), self.approval(1, counter=9)])
+
+    def test_required_must_be_positive(self):
+        for required in (0, -1, True, 1.5):
+            with self.subTest(required=required):
+                with self.assertRaisesRegex(ApprovalError, "Required"):
+                    self.consume([self.approval(0)], required=required)
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ from .protocol import (
     sha256_file,
 )
 from .receipt import load_receipt, save_receipt, verify_receipt
-from .store import ApprovalStore
+from .store import Approval, ApprovalStore
 from .transport import Connection, TransportError, exchange_command, query
 
 EXIT_OK = 0
@@ -88,7 +88,7 @@ def command_approve(args):
     store = ApprovalStore(args.database)
     store.register(
         operation.request_id, operation.digest, operation.target,
-        trusted_key=key, now=now, expires_at=operation.expires_at,
+        now=now, expires_at=operation.expires_at,
     )
 
     def classify(line):
@@ -121,8 +121,9 @@ def command_approve(args):
 
     store.consume(
         operation.request_id, operation.digest, operation.target,
-        expires_at=operation.expires_at, counter=response.counter,
-        signature=response.signature,
+        expires_at=operation.expires_at,
+        approvals=[Approval(key, response.counter, response.signature)],
+        allowed_keys={key}, required=1,
     )
     if args.receipt_out is not None:
         save_receipt(args.receipt_out, response, trusted_key=key)
@@ -149,8 +150,9 @@ def command_accept(args):
 
     ApprovalStore(args.database).consume(
         operation.request_id, operation.digest, operation.target,
-        expires_at=operation.expires_at, counter=response.counter,
-        signature=response.signature,
+        expires_at=operation.expires_at,
+        approvals=[Approval(key, response.counter, response.signature)],
+        allowed_keys={key}, required=1,
     )
     print(
         f"ACCEPTED3 {operation.request_id} {operation.digest} {operation.target} "

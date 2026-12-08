@@ -106,7 +106,7 @@ class CliTests(unittest.TestCase):
     def register(self):
         ApprovalStore(self.database).register(
             self.fields[0], self.fields[1], self.fields[2],
-            trusted_key=self.public, expires_at=self.fields[3],
+            expires_at=self.fields[3],
         )
 
     def test_request_prints_canonical_line(self):
