@@ -120,6 +120,7 @@ Run Signer CLI
 Start Approval
     [Arguments]    ${request_id}
     Set Test Variable    ${ACTIVE_ID}    ${request_id}
+    Unlock Secure Element
     ${process}=    Start Process
     ...    %{SIGNER_HOST_PYTHON=python3}    -m    signer_lab    approve    ${FIRMWARE}
     ...    --port    ${PTY_DIR}/uart
@@ -139,6 +140,13 @@ Start Approval
 Client Has Sent Request
     ${output}=    Get File    ${PTY_DIR}/client.stdout
     Should Contain    ${output}    Sent: REQUEST3 ${ACTIVE_ID} ${FILE_DIGEST} staging
+
+Sent Request Fields
+    [Documentation]    The fields of the REQUEST3 line the host client sent.
+    ${output}=    Get File    ${PTY_DIR}/client.stdout
+    ${fields}=    Evaluate    re.search(r"Sent: REQUEST3 (.*)", $output).group(1).strip()
+    ...    modules=re
+    RETURN    ${fields}
 
 Advance Until Pending
     FOR    ${index}    IN RANGE    40
@@ -165,8 +173,8 @@ Approval Should Produce A Receipt That Is Accepted Only Once
     Remove File    ${CURDIR}/../firmware/build/approval-receipt.json
     Remove File    ${CURDIR}/../firmware/build/device-public-key.hex
     Start Approval    ${id}
-    Execute Command    emulation RunFor "0.030"
-    Execute Command    sysbus.gpioPortA.approveButton Press
+    ${fields}=    Sent Request Fields
+    Choose Code On Secure Element    ${fields}
     Execute Command    emulation RunFor "1.000"
     ${result}=    Wait For Process    ${CLIENT_PROCESS}    timeout=10 seconds    on_timeout=kill
     Log    ${result.stdout}
@@ -198,9 +206,11 @@ Approval Should Produce A Receipt That Is Accepted Only Once
     Copy File    ${PTY_DIR}/device.hex    ${CURDIR}/../firmware/build/device-public-key.hex
 
 Firmware Timeout Should Not Consume Approval
+    [Timeout]    180 seconds
     ${id}=    Evaluate    "b" * 32
     Start Approval    ${id}
-    Execute Command    emulation RunFor "5.100"
+    # The secure element gives up after 30 s without a choice.
+    Execute Command    emulation RunFor "30.500"
     ${result}=    Wait For Process    ${CLIENT_PROCESS}    timeout=10 seconds    on_timeout=kill
     Log    ${result.stdout}
     Log    ${result.stderr}

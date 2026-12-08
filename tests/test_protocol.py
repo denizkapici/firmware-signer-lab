@@ -132,7 +132,7 @@ class ResponseTests(unittest.TestCase):
             protocol.check_response(line, self.operation, self.public)
 
     def test_nonapproval_states_are_not_approvals(self):
-        for status in ("PENDING3", "CANCELLED3", "TIMEOUT3"):
+        for status in ("PENDING3", "REJECTED3", "CANCELLED3", "TIMEOUT3"):
             with self.subTest(status=status):
                 line = f"{status} {helpers.fields_text(self.fields)}"
                 response = protocol.check_response(line, self.operation, self.public)

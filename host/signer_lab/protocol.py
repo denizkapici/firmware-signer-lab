@@ -25,7 +25,7 @@ EXPIRY_PATTERN = re.compile(r"[1-9][0-9]{0,15}")
 COUNTER_PATTERN = re.compile(r"[1-9][0-9]{0,9}")
 SIGNATURE_PATTERN = re.compile(r"[0-9a-f]{128}")
 
-STATUSES = ("PENDING3", "APPROVED3", "CANCELLED3", "TIMEOUT3")
+STATUSES = ("PENDING3", "APPROVED3", "REJECTED3", "CANCELLED3", "TIMEOUT3")
 
 
 def sha256_file(path):
@@ -93,6 +93,25 @@ def display_lines(request_id, digest, target):
         _groups(digest[:16]),
         _groups(digest[48:]),
         "ID " + request_id[:8].upper(),
+    ]
+
+
+def approval_lines(request_id, digest, target):
+    """The first 7 lines of the secure element's approval screen.
+
+    The same text as display_approval() in firmware/display.c; the 8th
+    line holds the four codes to choose from, at random places.
+    """
+    validate_fields(request_id, digest, target, 1)
+    target = target.upper()
+    return [
+        "APPROVE ID " + request_id[:8].upper(),
+        "TARGET:",
+        target[:DISPLAY_COLUMNS],
+        target[DISPLAY_COLUMNS:],
+        "DIGEST FIRST/LAST:",
+        _groups(digest[:16]),
+        _groups(digest[48:]),
     ]
 
 
