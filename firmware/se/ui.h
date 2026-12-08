@@ -15,6 +15,9 @@
  *                request and four codes; the person chooses the one the
  *                host printed -> UI_APPROVED, any other -> UI_REJECTED,
  *                nothing for UI_APPROVAL_TIMEOUT_MS -> UI_TIMED_OUT.
+ *                If the display fails while the marker moves, the
+ *                approval ends as UI_REJECTED: nothing is chosen that
+ *                the screen does not show.
  *
  * A PIN is entered one digit at a time: turning changes the current
  * digit, pressing accepts it. Accepted digits show as '*'. A code is
@@ -28,7 +31,7 @@ enum ui_action {
     UI_NONE = 0,
     UI_RESTART,     /* the device was wiped: restart it */
     UI_APPROVED,    /* the code the host printed was chosen */
-    UI_REJECTED,    /* another code was chosen */
+    UI_REJECTED,    /* another code was chosen, or the display failed */
     UI_TIMED_OUT    /* no choice in time */
 };
 

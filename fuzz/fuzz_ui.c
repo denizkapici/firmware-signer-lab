@@ -45,7 +45,8 @@
  *     with the host's code among them, and the marker on the first one;
  *   - the outcome of a press is what the screen showed: UI_APPROVED only
  *     if the marker was on the host's code on the screen the person saw,
- *     UI_REJECTED only if it was on another code;
+ *     UI_REJECTED only if it was on another code; a turn that the
+ *     display cannot show ends the approval as UI_REJECTED;
  *   - an approval ends exactly UI_APPROVAL_TIMEOUT_MS after it started if
  *     nobody chose, and every ended approval leaves the device unlocked;
  *   - the device never locks again by itself.
@@ -340,8 +341,14 @@ static void tick(void)
 
     /* Approval. */
     switch (action) {
-    case UI_APPROVED:
     case UI_REJECTED:
+        if (approving && event != ENCODER_PRESS && event != ENCODER_NONE) {
+            FUZZ_CHECK(fuzz_display_fail, "rejected by a turn, but the display works");
+            approving = 0;
+            break;
+        }
+        /* fall through */
+    case UI_APPROVED:
         FUZZ_CHECK(approving && event == ENCODER_PRESS, "outcome %d without a choice",
                    (int)action);
         FUZZ_CHECK(choice != -1, "outcome %d but the screen showed no choice", (int)action);

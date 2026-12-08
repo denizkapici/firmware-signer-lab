@@ -90,11 +90,6 @@ static void show(void)
     char entry[DISPLAY_COLUMNS + 1u];
     char tries[DISPLAY_COLUMNS + 1u];
 
-    if (state == UI_APPROVE) {
-        (void)display_approval(approval_id, approval_digest, approval_target,
-                               codes, selected);
-        return;
-    }
     if (state == UI_UNLOCKED) {
         lines[0] = "SIGNER LAB";
         lines[2] = "READY";
@@ -232,7 +227,15 @@ enum ui_action ui_event(enum encoder_event event)
         }
         selected = (selected + (event == ENCODER_CLOCKWISE ? 1u : UI_CHOICES - 1u)) %
                    UI_CHOICES;
-        show();
+        /* The person chooses by what the screen shows. If the marker
+         * cannot be moved on the screen, the screen no longer tells the
+         * truth: end the approval instead of letting a press choose a
+         * code the person cannot see (found by fuzz_ui). */
+        if (!display_approval(approval_id, approval_digest, approval_target,
+                              codes, selected)) {
+            state = UI_UNLOCKED;
+            return UI_REJECTED;
+        }
         return UI_NONE;
     }
     switch (event) {

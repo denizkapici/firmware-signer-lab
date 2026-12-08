@@ -1,5 +1,5 @@
 *** Settings ***
-Documentation     Firmware behaviour on the simulated STM32F407 (UART4, PA0, PD12)
+Documentation     Firmware behaviour on the simulated STM32F407 (UART4, PD12)
 ...               with its secure element (a second simulated MCU on USART3).
 Resource          ${RENODEKEYWORDS}
 Resource          secure_element.resource
@@ -239,6 +239,19 @@ Wrong Code Should Reject The Request
     Secure Element Display Should Show    REJECTED    ${EMPTY}    WRONG CODE
     Send Command And Expect    COUNTER    COUNTER 0
     Secure Element Flash Word Should Be    0x08008000    0xFFFFFFFF
+
+Display Failure During An Approval Should Reject The Request
+    # Found by fuzz_ui: a marker the screen cannot show must not choose.
+    Request Should Be Pending    ${FIELDS_A}
+    # The display stops answering: removed, and the I2C controller reset
+    # (Renode keeps talking to the last device until then).
+    On Secure Element    sysbus.i2c1 Unregister sysbus.i2c1.oled
+    On Secure Element    sysbus.i2c1 Reset
+    Turn Encoder Clockwise
+    # Each I2C transfer to the missing display waits for its timeout.
+    Wait For Line On Uart    ^REJECTED3 ${FIELDS_A}$    treatAsRegex=true    timeout=20
+    LED State Should Be    False
+    Send Command And Expect    COUNTER    COUNTER 0
 
 Pending Request Should Reject Replacement And Allow Cancellation
     Request Should Be Pending    ${FIELDS_A}
