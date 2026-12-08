@@ -2,10 +2,13 @@
 # approval counter (firmware/se/), on the signer's USART3. Its flash
 # starts blank too, so the key is generated on first boot.
 mach create "SecureElement"
+include $ORIGIN/SSD1306.cs
 machine LoadPlatformDescription $ORIGIN/secure-element.repl
 sysbus LoadBinary $ORIGIN/../firmware/build/blank-16k.bin 0x08008000
 sysbus LoadBinary $ORIGIN/../firmware/build/blank-16k.bin 0x0800C000
 sysbus LoadBinary $ORIGIN/../firmware/build/blank-64k.bin 0x08010000
+sysbus LoadBinary $ORIGIN/../firmware/build/blank-128k.bin 0x08020000
+sysbus LoadBinary $ORIGIN/../firmware/build/blank-128k.bin 0x08040000
 macro reset
 """
     sysbus LoadELF $ORIGIN/../firmware/build/secure-element.elf
@@ -17,7 +20,6 @@ emulation SetGlobalSerialExecution true
 
 mach create "SignerLab"
 
-include $ORIGIN/SSD1306.cs
 machine LoadPlatformDescription $ORIGIN/signer.repl
 # Factory-blank sectors (slots, boot state); every new Renode session is
 # a new device (enrol it again).
@@ -47,5 +49,58 @@ mach set "SignerLab"
 
 emulation CreateUartPtyTerminal "host_uart" "/tmp/signer-uart"
 connector Connect sysbus.uart4 host_uart
+
+# The person at the secure element (README, manual demo). Each contact
+# change runs the emulation a moment, so the firmware sees every step.
+#   runMacro $cw / runMacro $ccw   turn the encoder one detent
+#   runMacro $press                press the encoder
+#   runMacro $screen               show the secure element's display
+macro cw
+"""
+    pause
+    mach set "SecureElement"
+    sysbus.gpioPortB.encoderA Press
+    emulation RunFor "0.002"
+    sysbus.gpioPortB.encoderB Press
+    emulation RunFor "0.002"
+    sysbus.gpioPortB.encoderA Release
+    emulation RunFor "0.002"
+    sysbus.gpioPortB.encoderB Release
+    emulation RunFor "0.002"
+    mach set "SignerLab"
+    start
+"""
+macro ccw
+"""
+    pause
+    mach set "SecureElement"
+    sysbus.gpioPortB.encoderB Press
+    emulation RunFor "0.002"
+    sysbus.gpioPortB.encoderA Press
+    emulation RunFor "0.002"
+    sysbus.gpioPortB.encoderB Release
+    emulation RunFor "0.002"
+    sysbus.gpioPortB.encoderA Release
+    emulation RunFor "0.002"
+    mach set "SignerLab"
+    start
+"""
+macro press
+"""
+    pause
+    mach set "SecureElement"
+    sysbus.gpioPortB.encoderSwitch Press
+    emulation RunFor "0.050"
+    sysbus.gpioPortB.encoderSwitch Release
+    emulation RunFor "0.050"
+    mach set "SignerLab"
+    start
+"""
+macro screen
+"""
+    mach set "SecureElement"
+    sysbus.i2c1.oled Screen
+    mach set "SignerLab"
+"""
 
 start

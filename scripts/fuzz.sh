@@ -7,7 +7,8 @@
 #   scripts/fuzz.sh run TARGET [SECONDS]
 #   scripts/fuzz.sh reproduce TARGET FILE...
 #
-# Targets: fuzz_protocol, fuzz_image, fuzz_flash_logs, fuzz_secure_element.
+# Targets: fuzz_protocol, fuzz_image, fuzz_flash_logs, fuzz_secure_element,
+# fuzz_pin_store, fuzz_ui.
 #
 # Environment:
 #   FUZZ_CC             clang with libFuzzer (default: clang)
@@ -23,7 +24,7 @@ cd "$PROJECT_ROOT"
 CC="${FUZZ_CC:-clang}"
 PYTHON="${SIGNER_HOST_PYTHON:-python3}"
 BUILD=fuzz/build
-TARGETS=(fuzz_protocol fuzz_image fuzz_flash_logs fuzz_secure_element)
+TARGETS=(fuzz_protocol fuzz_image fuzz_flash_logs fuzz_secure_element fuzz_pin_store fuzz_ui)
 
 # shellcheck disable=SC2054  # the commas in -fsanitize= are intended
 CFLAGS=(
@@ -48,13 +49,18 @@ sources_for() {
         fuzz_protocol)
             echo fuzz/wrap_protocol.c fuzz/wrap_approval.c fuzz/wrap_update.c \
                 fuzz/wrap_bootstate.c fuzz/wrap_counter.c fuzz/wrap_keystore.c \
-                firmware/signer_crypto.c firmware/display.c \
-                firmware/secure_element.c firmware/se/se_protocol.c ;;
+                firmware/signer_crypto.c \
+                firmware/secure_element.c firmware/se/se_protocol.c fuzz/ui_stub.c ;;
         fuzz_secure_element)
             echo fuzz/wrap_counter.c fuzz/wrap_keystore.c firmware/signer_crypto.c \
-                firmware/secure_element.c firmware/se/se_protocol.c ;;
+                firmware/secure_element.c firmware/se/se_protocol.c fuzz/ui_stub.c ;;
         fuzz_image)
             echo ;;
+        fuzz_pin_store)
+            echo fuzz/wrap_pin_store.c ;;
+        fuzz_ui)
+            echo fuzz/wrap_ui.c fuzz/wrap_encoder.c fuzz/wrap_pin_store.c \
+                firmware/display.c fuzz/display_stub.c ;;
         fuzz_flash_logs)
             echo fuzz/wrap_bootstate.c fuzz/wrap_counter.c fuzz/wrap_keystore.c ;;
         *)
@@ -99,6 +105,8 @@ run() {
         fuzz_image) options+=(-max_len=8192) ;;
         fuzz_flash_logs) options+=(-max_len=2048) ;;
         fuzz_secure_element) options+=(-max_len=2048) ;;
+        fuzz_pin_store) options+=(-max_len=1024) ;;
+        fuzz_ui) options+=(-max_len=1024) ;;
     esac
     # Inputs worth keeping (for example after a fixed bug) are committed
     # in fuzz/corpus/<target> and always replayed.

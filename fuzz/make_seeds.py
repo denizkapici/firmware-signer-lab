@@ -3,7 +3,8 @@
     python3 fuzz/make_seeds.py OUTPUT_DIR
 
 Seeds are valid conversations the fuzzer can mutate: a full approval with
-a button press, a cancel, a timeout, a complete signed firmware update
+the person choosing the code on the secure element, a wrong code, a
+cancel, a timeout, a complete signed firmware update
 (signed with the fuzz image key), and so on. Run with PYTHONPATH=host.
 """
 
@@ -16,8 +17,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from signer_lab import firmware_image
 
 # Special bytes understood by fuzz_protocol.c.
-OVERFLOW, WAIT_25MS, BUTTON, WAIT_6S = b"\xfc", b"\xfd", b"\xfe", b"\xff"
-DISPLAY_FAILS = b"\xfb"   # toggles display failure
+OVERFLOW, WAIT_25MS, CHOOSE, WAIT_31S = b"\xfc", b"\xfd", b"\xfe", b"\xff"
+WRONG_CODE = b"\xf9"      # the person chooses another code
+LOCK = b"\xf8"            # the secure element locks or unlocks
+DISPLAY_FAILS = b"\xfb"   # toggles the secure element display failing
 LINK_DOWN = b"\xfa"       # toggles the secure element link
 
 FUZZ_IMAGE_KEY = Ed25519PrivateKey.from_private_bytes(bytes(range(32)))
@@ -47,17 +50,20 @@ def update(image):
 
 
 def protocol_seeds():
-    press = WAIT_25MS + BUTTON + WAIT_25MS + WAIT_25MS
+    press = WAIT_25MS + CHOOSE + WAIT_25MS
     image = small_image(SLOT_B, 2)
     return {
         "commands": b"".join(line(c) for c in (
             "PING", "STATUS", "PUBKEY", "COUNTER", "BUTTON", "LED ON", "LED OFF",
             "FWINFO", "CANCEL", "FWEND", "FWABORT", "NOPE")),
         "approve": REQUEST + press,
-        "approve-twice": REQUEST + press + BUTTON + REQUEST + WAIT_25MS + press,
+        "approve-twice": REQUEST + press + REQUEST + WAIT_25MS + press,
+        "wrong-code": REQUEST + WRONG_CODE + REQUEST + press,
+        "locked": LOCK + REQUEST + LOCK + REQUEST + press,
         "cancel": REQUEST + line("STATUS") + line("CANCEL") + line("STATUS"),
-        "timeout": REQUEST + WAIT_6S,
-        "held-button": BUTTON + REQUEST + WAIT_25MS + BUTTON + WAIT_25MS + BUTTON + WAIT_25MS,
+        "timeout": REQUEST + WAIT_31S + REQUEST + press,
+        "link-lost-while-pending": (REQUEST + LINK_DOWN + press + WAIT_31S + WAIT_31S
+                                    + LINK_DOWN + REQUEST + press),
         "busy": REQUEST + REQUEST + line("FWBEGIN 1024") + line("REBOOT"),
         "update": update(image) + line("FWINFO"),
         "link-down": LINK_DOWN + REQUEST + press + LINK_DOWN + REQUEST + press,
@@ -117,19 +123,25 @@ def flash_log_seeds():
 
 def secure_element_seeds():
     fields = f"{REQUEST_ID} {DIGEST} production 1999999999"
+    # Lines starting with '!' are the person at the secure element.
     server = b"\x00" + "\n".join([
-        "INFO", f"SIGN {fields}", f"SIGN {fields}", "SIGN x y z 1", "SIGN",
-        f"SIGN {fields} extra", "BOGUS", "INFO extra", "", "S" * 250,
+        "INFO", f"REQUEST {fields}", "!OK", f"REQUEST {fields}", f"REQUEST {fields}",
+        "!WRONG", f"REQUEST {fields}", "CANCEL", "CANCEL", f"REQUEST {fields}", "!WAIT",
+        "!LOCK", f"REQUEST {fields}", "!LOCK", f"SIGN {fields}", "REQUEST x y z 1",
+        "REQUEST", f"REQUEST {fields} extra", "!OK", "BOGUS", "INFO extra", "", "S" * 250,
     ]).encode()
     key, sig = "ab" * 32, "cd" * 64
     client = b"\x01" + "\n".join([
-        f"SE LOADED 5 {key}", f"SIG 6 {sig}", "SIG 5 " + sig, "ERR NO_KEY",
-        "ERR COUNTER_FAILURE", f"SIG 4294967295 {sig}", f"SIG 07 {sig}", "SIG 8 abc",
+        f"SE LOADED 5 {key}", "PENDING", f"SIG 6 {sig}", "PENDING", "SIG 5 " + sig,
+        "PENDING", "REJECTED", "PENDING", "TIMEOUT", "ERR LOCKED", "ERR BUSY",
+        "PENDING", "ERR COUNTER_FAILURE", "PENDING", f"SIG 4294967295 {sig}",
+        "PENDING", f"SIG 07 {sig}", "PENDING", "SIG 8 abc", "PENDING", "noise",
+        "ERR NOT_PENDING", "PENDING", "CANCELLED",
     ]).encode()
     client_states = [
         b"\x01" + text.encode() for text in (
-            f"SE GENERATED 0 {key}\nSIG 1 {sig}",
-            "SE CORRUPT 3 -\nSIG 4 " + sig,
+            f"SE GENERATED 0 {key}\nPENDING\nSIG 1 {sig}",
+            "SE CORRUPT 3 -\nPENDING\nSIG 4 " + sig,
             "SE FAILED 0 -",
             f"SE LOADED 01 {key}",
             f"SE LOADED 1 {key[:-1]}",
@@ -142,6 +154,61 @@ def secure_element_seeds():
     return seeds
 
 
+def pin_store_seeds():
+    # fuzz_pin_store.c: start byte, then operations
+    # (0 correct, 1 wrong <pin>, 2 reboot, 3 fault <kind keep mask>,
+    #  4 set <pin>, 5 invalid <pin> <position>).
+    pin, other = bytes([1, 2, 3, 4, 5, 6]), bytes([9, 9, 9, 9, 9, 9])
+    correct, wrong, reboot = b"\x00", b"\x01" + other, b"\x02"
+
+    def fault(kind, keep=0, mask=0):
+        return b"\x03" + bytes([kind, keep]) + mask.to_bytes(4, "little")
+
+    start = b"\x01" + pin + b"\x00"
+    return {
+        "set-then-check": b"\x00" + b"\x04" + pin + correct + wrong + correct,
+        "ten-wrong": start + wrong * 10 + reboot + correct,
+        "nine-wrong-then-correct": start + wrong * 9 + correct + wrong,
+        "stored-attempts": b"\x01" + pin + b"\x02\x09" + wrong + reboot,
+        "rotation": b"\x01" + pin + b"\x01\x01" + correct + wrong + correct + reboot,
+        "power-cut-in-check": start + fault(2, 0, 0x00FF0000) + wrong + wrong,
+        "error-in-wipe": start + wrong * 9 + fault(1) + wrong + reboot,
+        "power-cut-in-set": b"\x00" + fault(2, 3) + b"\x04" + pin + correct,
+        "invalid": start + b"\x05" + pin + b"\x02" + b"\x04" + other,
+    }
+
+
+def ui_seeds():
+    # fuzz_ui.c: start byte (0 blank, 1 PIN 123456, 2 PIN + stored wrong
+    # PINs; +3: no display), then encoder pins / special bytes.
+    cw, ccw, press, request = b"\xf0", b"\xf1", b"\xf2", b"\xf3\x01\x2c"  # code 0300
+    cancel, wait_31s, restart = b"\xf4", b"\xf5", b"\xf6"
+    display_fails, rng_fails, outcome = b"\xf7", b"\xf8", b"\xf9"
+    pin, wrong_pin, choose, choose_wrong = b"\xfa", b"\xfb\x00", b"\xfc", b"\xfd"
+    second, wait_25ms = b"\xfe", b"\xff"
+    unlocked = b"\x01" + pin
+    # A detent with contact bounce, as raw pin levels (bits: A, B, switch).
+    bouncy = bytes([0x0F, 0x0D, 0x0F, 0x0D, 0x0C, 0x0D, 0x0C, 0x0E, 0x0C, 0x0E, 0x0F])
+    return {
+        "set-pin": b"\x00" + pin + pin + request + choose + outcome,
+        "set-pin-differs": b"\x00" + pin + wrong_pin + pin + pin,
+        "set-pin-rng-fails": b"\x00" + rng_fails + pin + pin + rng_fails + pin + pin,
+        "approve": unlocked + request + choose + request + choose_wrong,
+        "approve-turning": unlocked + request + cw + ccw + ccw + cw + choose,
+        "timeout": unlocked + request + second * 29 + wait_31s + request + choose,
+        "cancel": unlocked + request + cancel + cancel + request + choose,
+        "ten-wrong": b"\x01" + wrong_pin * 10 + pin,
+        "stored-wrong": b"\x02\x09" + wrong_pin + pin,
+        "restart-while-approving": unlocked + request + restart + pin + request + choose,
+        "display-fails": unlocked + display_fails + request + display_fails + request
+                         + display_fails + cw + choose,
+        "no-display": b"\x04" + pin + request,
+        "bouncy-encoder": b"\x01" + bouncy * 3 + press + pin + request + bouncy + press,
+        "switch-held-at-start": b"\x01" + b"\x03" + press + wait_25ms + pin,
+        "bad-code": unlocked + b"\xf3\x27\x10" + request + choose,
+    }
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
@@ -151,6 +218,8 @@ def main():
         ("fuzz_image", image_seeds()),
         ("fuzz_flash_logs", flash_log_seeds()),
         ("fuzz_secure_element", secure_element_seeds()),
+        ("fuzz_pin_store", pin_store_seeds()),
+        ("fuzz_ui", ui_seeds()),
     ):
         directory = output / target
         directory.mkdir(parents=True, exist_ok=True)

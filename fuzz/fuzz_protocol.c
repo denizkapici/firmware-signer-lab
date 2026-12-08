@@ -1,33 +1,40 @@
 /*
  * Fuzz target: the application's UART command handling, end to end.
  *
- * Runs the real protocol.c, approval.c, update.c, display.c,
- * secure_element.c, bootstate.c and image.c of the signer MCU, and the
+ * Runs the real protocol.c, approval.c, update.c, secure_element.c,
+ * bootstate.c and image.c of the signer MCU, and the
  * real secure element (se_protocol.c, keystore.c, counter.c,
  * signer_crypto.c) behind its link, on simulated flash (the secure
  * element's key and counter sectors are distinct from the signer MCU's
- * sectors, as on the board). Every input starts from the same freshly
- * booted device.
+ * sectors, as on the board). The person at the secure element's display
+ * and encoder is the harness (fuzz/ui_stub.c). Every input starts from
+ * the same freshly booted device, with the secure element unlocked.
  *
  * Input bytes are fed to protocol_feed() one by one, except:
+ *   0xF8  the secure element locks (PIN not entered) or unlocks
+ *   0xF9  the person chooses another code than the one shown
+ *   0xFA  the secure element link goes down or comes back
+ *   0xFB  the secure element's display starts or stops failing
  *   0xFC  the UART reports lost bytes (protocol_mark_overflow)
  *   0xFD  25 ms pass
- *   0xFE  the approval button changes state
- *   0xFF  6 s pass (longer than the approval timeout)
- *   0xFB  the display starts or stops failing
- *   0xFA  the secure element link goes down or comes back
- * Every byte also advances time by 1 ms and runs approval_poll().
+ *   0xFE  the person chooses the code shown with the request
+ *   0xFF  31 s pass (longer than the secure element's approval timeout)
+ * Every byte also advances time by 1 ms, runs the secure element's main
+ * loop (its timeout, the person's choice) and approval_poll().
  *
  * Besides crashes and sanitizer reports, the harness checks:
  *   - every answer is a complete line of printable ASCII with a known
  *     first word;
- *   - APPROVED3 carries a valid Ed25519 signature by the device key over
- *     exactly the fields that were PENDING3, and a counter that is larger
- *     than any before and already stored in flash;
+ *   - APPROVED3 only after the person chose the code shown for exactly
+ *     that request; it carries a valid Ed25519 signature by the device
+ *     key over exactly the fields that were PENDING3, and a counter that
+ *     is larger than any before and already stored in flash;
+ *   - when PENDING3 is sent, the secure element is unlocked and shows
+ *     the same request with its confirmation code (signer_crypto.h);
  *   - an approval and an image transfer are never open at the same time,
  *     and the LED is on while an approval is pending;
- *   - when PENDING3 is sent, the display shows exactly that request
- *     (threat T5); if the display fails, nothing becomes pending;
+ *   - if the secure element's display fails, nothing becomes pending
+ *     (threat T5);
  *   - no APPROVED3 while the secure element link is down, and the
  *     signer MCU reports the secure element's public key;
  *   - FWSTAGED really records the new slot as pending in the boot state;
@@ -46,7 +53,6 @@
 #include "board.h"
 #include "bootstate.h"
 #include "counter.h"
-#include "display.h"
 #include "image.h"
 #include "keystore.h"
 #include "monocypher-ed25519.h"
@@ -54,6 +60,8 @@
 #include "protocol.h"
 #include "se_protocol.h"
 #include "secure_element.h"
+#include "signer_crypto.h"
+#include "ui.h"
 #include "update.h"
 
 #define WRITABLE_AFTER_BOOT ((1u << COUNTER_A_SECTOR) | (1u << COUNTER_B_SECTOR) | \
@@ -62,15 +70,36 @@
 
 static uint8_t snapshot[FUZZ_FLASH_SIZE];
 static int link_down;
+static volatile uint32_t now;
+static int person_approved;     /* the code shown was chosen for the pending request */
 
-/* The secure element, in process: one request line, one reply line. */
-static int secure_element(const char *request, char *reply, uint32_t reply_size)
+/* The secure element, in process: one line in, its reply queued. */
+static void secure_element(const char *line)
 {
+    char reply[SE_REPLY_MAX + 1u];
+
     if (link_down) {
-        return 0;
+        return;
     }
-    se_handle(request, reply, reply_size);
-    return 1;
+    se_handle(line, reply, sizeof(reply), now);
+    fuzz_se_link_push(reply);
+}
+
+/* One turn of the secure element's main loop. */
+static void secure_element_loop(int action)
+{
+    char reply[SE_REPLY_MAX + 1u];
+
+    if (action == UI_NONE) {
+        action = ui_poll(now);
+    }
+    if (action == UI_NONE) {
+        return;
+    }
+    se_finish((enum ui_action)action, reply, sizeof(reply));
+    if (reply[0] != '\0' && !link_down) {
+        fuzz_se_link_push(reply);
+    }
 }
 static uint32_t last_counter;
 static char pending_fields[256];
@@ -85,10 +114,9 @@ static void boot(void)
     fuzz_reset_counter();
     fuzz_reset_keystore();
     fuzz_led = 0;
-    fuzz_button = 0;
-
-    fuzz_display_fail = 0;
     link_down = 0;
+    fuzz_reset_ui();
+    fuzz_se_link_clear();
     fuzz_se_link = secure_element;
 
     /* Secure element start. */
@@ -100,7 +128,6 @@ static void boot(void)
     }
     /* Signer MCU start. */
     se_init();
-    (void)display_init();
     update_init();
 }
 
@@ -195,6 +222,7 @@ static void check_approved(const char *line)
     unsigned long counter = strtoul(counter_text, NULL, 10);
 
     FUZZ_CHECK(have_pending_fields, "APPROVED3 without PENDING3: %s", line);
+    FUZZ_CHECK(person_approved, "APPROVED3 without the person choosing the code: %s", line);
     FUZZ_CHECK(!link_down, "APPROVED3 although the secure element is unreachable");
     size_t pending_length = strlen(pending_fields);
     FUZZ_CHECK(strncmp(fields, pending_fields, pending_length) == 0 &&
@@ -230,51 +258,28 @@ static void check_approved(const char *line)
     have_pending_fields = 0;
 }
 
-/* The display must show the request in `fields` ("<id> <digest> <target>
- * <expires>") exactly as display.h describes. */
-static void check_display_shows(const char *fields)
+/* The secure element shows the request in `fields`, unlocked, with the
+ * code the host prints for it. */
+static void check_secure_element_shows(const char *fields)
 {
     char id[33], digest[65], target[33], expires[17];
-    char expected[8][22];
 
     FUZZ_CHECK(sscanf(fields, "%32s %64s %32s %16s", id, digest, target, expires) == 4,
                "cannot parse request fields: %s", fields);
-    memset(expected, 0, sizeof(expected));
-    for (char *c = target; *c != '\0'; ++c) {
-        if (*c >= 'a' && *c <= 'z') {
-            *c = (char)(*c - 'a' + 'A');
-        }
-    }
-    for (char *c = id; *c != '\0'; ++c) {
-        if (*c >= 'a' && *c <= 'z') {
-            *c = (char)(*c - 'a' + 'A');
-        }
-    }
-    for (char *c = digest; *c != '\0'; ++c) {
-        if (*c >= 'a' && *c <= 'z') {
-            *c = (char)(*c - 'a' + 'A');
-        }
-    }
-    snprintf(expected[0], 22, "APPROVE?");
-    snprintf(expected[1], 22, "TARGET:");
-    snprintf(expected[2], 22, "%.21s", target);
-    snprintf(expected[3], 22, "%s", strlen(target) > 21 ? target + 21 : "");
-    snprintf(expected[4], 22, "DIGEST FIRST/LAST:");
-    snprintf(expected[5], 22, "%.4s %.4s %.4s %.4s", digest, digest + 4, digest + 8, digest + 12);
-    snprintf(expected[6], 22, "%.4s %.4s %.4s %.4s", digest + 48, digest + 52, digest + 56, digest + 60);
-    snprintf(expected[7], 22, "ID %.8s", id);
-    for (int line = 0; line < 8; ++line) {
-        FUZZ_CHECK(strcmp(fuzz_display_shown[line], expected[line]) == 0,
-                   "display line %d shows '%s', expected '%s' for %s",
-                   line, fuzz_display_shown[line], expected[line], fields);
-    }
+    FUZZ_CHECK(fuzz_ui_approving() && !fuzz_ui_locked,
+               "PENDING3 but the secure element is not asking the person");
+    FUZZ_CHECK(strcmp(fuzz_ui_shown[0], id) == 0 && strcmp(fuzz_ui_shown[1], digest) == 0 &&
+               strcmp(fuzz_ui_shown[2], target) == 0,
+               "the secure element shows another request than %s", fields);
+    FUZZ_CHECK((int32_t)fuzz_ui_code == signer_confirmation_code(id, digest, target, expires),
+               "the secure element shows code %u for %s", fuzz_ui_code, fields);
 }
 
 static void check_line(const char *line)
 {
     static const char *const known[] = {
-        "PONG", "READY", "WAITING_APPROVAL", "OK", "BUTTON", "PUBKEY",
-        "COUNTER", "PENDING3", "APPROVED3", "CANCELLED3", "TIMEOUT3", "ERR",
+        "PONG", "READY", "WAITING_APPROVAL", "OK", "PUBKEY",
+        "COUNTER", "PENDING3", "APPROVED3", "REJECTED3", "CANCELLED3", "TIMEOUT3", "ERR",
         "FWINFO", "FWREADY", "FWOK", "FWSTAGED", "FWABORTED", "REBOOTING",
         "INFO", "WARN",
     };
@@ -293,14 +298,16 @@ static void check_line(const char *line)
 
     if (starts_with(line, "PENDING3")) {
         FUZZ_CHECK(approval_is_pending(), "PENDING3 but nothing pending");
-        FUZZ_CHECK(!fuzz_display_fail, "PENDING3 although the display failed");
-        check_display_shows(line + 9);
+        FUZZ_CHECK(!fuzz_ui_fail, "PENDING3 although the display failed");
         FUZZ_CHECK(strlen(line) - 9u < sizeof(pending_fields), "long PENDING3");
         strcpy(pending_fields, line + 9);
         have_pending_fields = 1;
+        person_approved = 0;
+        check_secure_element_shows(pending_fields);
     } else if (starts_with(line, "APPROVED3")) {
         check_approved(line);
-    } else if (starts_with(line, "CANCELLED3") || starts_with(line, "TIMEOUT3")) {
+    } else if (starts_with(line, "CANCELLED3") || starts_with(line, "TIMEOUT3") ||
+               starts_with(line, "REJECTED3")) {
         const char *fields = strchr(line, ' ');
         FUZZ_CHECK(have_pending_fields && fields != NULL &&
                    strcmp(fields + 1, pending_fields) == 0,
@@ -353,7 +360,6 @@ static void check_state(void)
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     static volatile size_t position;
-    static volatile uint32_t now;
 
     restore_flash();
     fuzz_flash_writable = ~0u;      /* boot as after the initial one */
@@ -364,6 +370,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
     last_counter = counter_value();
     have_pending_fields = 0;
+    person_approved = 0;
     now = 1000u;
     position = 0u;
 
@@ -377,16 +384,23 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
     for (; position < size; ++position) {
         uint8_t byte = data[position];
+        int action = UI_NONE;
         switch (byte) {
+        case 0xF8: fuzz_ui_locked = !fuzz_ui_locked; break;
+        case 0xF9: action = fuzz_ui_choose(0); break;
         case 0xFA: link_down = !link_down; break;
-        case 0xFB: fuzz_display_fail = !fuzz_display_fail; break;
+        case 0xFB: fuzz_ui_fail = !fuzz_ui_fail; break;
         case 0xFC: protocol_mark_overflow(); break;
         case 0xFD: now += 25u; break;
-        case 0xFE: fuzz_button = !fuzz_button; break;
-        case 0xFF: now += 6000u; break;
+        case 0xFE:
+            action = fuzz_ui_choose(1);
+            person_approved |= action == UI_APPROVED;
+            break;
+        case 0xFF: now += 31000u; break;
         default:   protocol_feed(byte, now); break;
         }
         now += 1u;
+        secure_element_loop(action);
         approval_poll(now);
         check_output();
         check_state();

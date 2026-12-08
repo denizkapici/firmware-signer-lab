@@ -27,8 +27,14 @@ vector_table:
     .word PendSV_Handler
     .word SysTick_Handler
 
-    /* IRQ 0..51 */
-    .rept 52
+    /* IRQ 0..38 */
+    .rept 39
+    .word Default_Handler
+    .endr
+    /* IRQ 39 */
+    .word USART3_IRQHandler
+    /* IRQ 40..51 */
+    .rept 12
     .word Default_Handler
     .endr
     /* IRQ 52 */
@@ -112,6 +118,7 @@ weak_alias SVC_Handler, Default_Handler
 weak_alias DebugMon_Handler, Default_Handler
 weak_alias PendSV_Handler, Default_Handler
 weak_alias SysTick_Handler, Default_Handler
+weak_alias USART3_IRQHandler, Default_Handler
 weak_alias UART4_IRQHandler, Default_Handler
 /* Images without fault.c (the crypto test) still link. */
 weak_alias fault_report, Default_Handler

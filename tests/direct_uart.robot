@@ -22,7 +22,6 @@ Prepare Direct UART
     Reset Emulation
     Create Secure Element
     Execute Command    mach create "SignerLab"
-    Execute Command    include @${CURDIR}/../simulation/SSD1306.cs
     Execute Command    machine LoadPlatformDescription @${CURDIR}/../simulation/signer.repl
     # Emulate a factory-blank chip: sectors 2-8 read 0xFF.
     Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-16k.bin 0x08008000
@@ -40,7 +39,6 @@ Prepare Direct UART
     Connect Secure Element
     Execute Command    emulation CreateUartPtyTerminal "direct_uart" "${PTY_DIR}/uart"
     Execute Command    connector Connect sysbus.uart4 direct_uart
-    Execute Command    sysbus.gpioPortA.approveButton Release
     Execute Command    emulation RunFor "0.010"
     # Wait until the bootloader has started the application: commands sent
     # while the bootloader verifies the image would be lost.
@@ -120,6 +118,7 @@ Run Signer CLI
 Start Approval
     [Arguments]    ${request_id}
     Set Test Variable    ${ACTIVE_ID}    ${request_id}
+    Unlock Secure Element
     ${process}=    Start Process
     ...    %{SIGNER_HOST_PYTHON=python3}    -m    signer_lab    approve    ${FIRMWARE}
     ...    --port    ${PTY_DIR}/uart
@@ -140,13 +139,29 @@ Client Has Sent Request
     ${output}=    Get File    ${PTY_DIR}/client.stdout
     Should Contain    ${output}    Sent: REQUEST3 ${ACTIVE_ID} ${FILE_DIGEST} staging
 
+Sent Request Fields
+    [Documentation]    The fields of the REQUEST3 line the host client sent.
+    ${output}=    Get File    ${PTY_DIR}/client.stdout
+    ${fields}=    Evaluate    re.search(r"Sent: REQUEST3 (.*)", $output).group(1).strip()
+    ...    modules=re
+    RETURN    ${fields}
+
+Client Should Print The Code
+    [Documentation]    The host prints the code the secure element expects.
+    [Arguments]    ${fields}
+    @{parts}=    Split String    ${fields}
+    ${code}=    Run Process    %{SIGNER_HOST_PYTHON=python3}    ${CURDIR}/oled.py
+    ...    code    @{parts}
+    ${output}=    Get File    ${PTY_DIR}/client.stdout
+    Should Contain    ${output}    CODE ${code.stdout.strip()}
+
 Advance Until Pending
     FOR    ${index}    IN RANGE    40
         Execute Command    emulation RunFor "0.050"
         Sleep    20 milliseconds
         ${output}=    Get File    ${PTY_DIR}/client.stdout
         ${pending}=    Run Keyword And Return Status
-        ...    Should Contain    ${output}    PENDING: waiting for button approval.
+        ...    Should Contain    ${output}    PENDING: choose the code on the device.
         IF    ${pending}    RETURN
     END
     Fail    Host client did not receive PENDING3.
@@ -165,8 +180,9 @@ Approval Should Produce A Receipt That Is Accepted Only Once
     Remove File    ${CURDIR}/../firmware/build/approval-receipt.json
     Remove File    ${CURDIR}/../firmware/build/device-public-key.hex
     Start Approval    ${id}
-    Execute Command    emulation RunFor "0.030"
-    Execute Command    sysbus.gpioPortA.approveButton Press
+    ${fields}=    Sent Request Fields
+    Client Should Print The Code    ${fields}
+    Choose Code On Secure Element    ${fields}
     Execute Command    emulation RunFor "1.000"
     ${result}=    Wait For Process    ${CLIENT_PROCESS}    timeout=10 seconds    on_timeout=kill
     Log    ${result.stdout}
@@ -198,9 +214,11 @@ Approval Should Produce A Receipt That Is Accepted Only Once
     Copy File    ${PTY_DIR}/device.hex    ${CURDIR}/../firmware/build/device-public-key.hex
 
 Firmware Timeout Should Not Consume Approval
+    [Timeout]    180 seconds
     ${id}=    Evaluate    "b" * 32
     Start Approval    ${id}
-    Execute Command    emulation RunFor "5.100"
+    # The secure element gives up after 30 s without a choice.
+    Execute Command    emulation RunFor "30.500"
     ${result}=    Wait For Process    ${CLIENT_PROCESS}    timeout=10 seconds    on_timeout=kill
     Log    ${result.stdout}
     Log    ${result.stderr}

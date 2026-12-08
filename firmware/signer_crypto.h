@@ -43,4 +43,18 @@ int signer_sign_approval(
     uint32_t counter
 );
 
+/* The confirmation code for a request: 0..9999, or -1 for invalid fields.
+ *
+ *   SHA-512("SIGNER-LAB-CODE-V1 <request_id> <digest> <target> <expires_at>")
+ *
+ * The first 4 bytes of the hash, big-endian, modulo 10000. The host
+ * prints it; the secure element shows it among three random codes, and
+ * the person approves by choosing the one the host printed. */
+int32_t signer_confirmation_code(
+    const char *request_id,
+    const char *digest,
+    const char *target,
+    const char *expires_at
+);
+
 #endif

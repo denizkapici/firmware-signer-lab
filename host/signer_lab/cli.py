@@ -10,7 +10,13 @@ from pathlib import Path
 
 from . import firmware_image, firmware_update, minisign
 from .keys import key_id, load_trusted_key, parse_public_key, save_public_key
-from .protocol import Operation, check_response, display_lines, sha256_file
+from .protocol import (
+    Operation,
+    approval_lines,
+    check_response,
+    confirmation_code,
+    sha256_file,
+)
 from .receipt import load_receipt, save_receipt, verify_receipt
 from .store import ApprovalStore
 from .transport import Connection, TransportError, exchange_command, query
@@ -18,6 +24,12 @@ from .transport import Connection, TransportError, exchange_command, query
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_NOT_APPROVED = 2
+
+NOT_ACCEPTED_REASONS = {
+    "REJECTED3": " (a wrong code was chosen, or the person rejected it on the device)",
+    "TIMEOUT3": " (nobody chose a code in time)",
+    "CANCELLED3": " (the request was cancelled)",
+}
 
 
 def add_trust_options(parser):
@@ -83,20 +95,27 @@ def command_approve(args):
         status = check_response(line, operation, key).status
         return "PENDING" if status == "PENDING3" else status
 
-    # A device with a display shows these lines while it waits for the
-    # button (threat T5): approve only if they match.
-    print("Press the button only if the device display shows:", flush=True)
-    for text in display_lines(operation.request_id, operation.digest, operation.target):
+    # The secure element shows the request and four codes (threats T5, T6):
+    # the person checks the request, then chooses the code printed here.
+    code = confirmation_code(
+        operation.request_id, operation.digest, operation.target, operation.expires_at,
+    )
+    print("On the device, check the request and choose this code with the encoder:",
+          flush=True)
+    print(f"  CODE {code}", flush=True)
+    print("The device display should show:", flush=True)
+    for text in approval_lines(operation.request_id, operation.digest, operation.target):
         if text:
             print(f"  {text}", flush=True)
+    print("If it shows anything else, do not choose this code: let it time out.", flush=True)
 
     line = exchange_command(args.port, operation.request_line(), args.timeout, classify)
     response = check_response(line, operation, key)
     if response.status != "APPROVED3":
-        print(f"NOT ACCEPTED: {response.status}")
+        print(f"NOT ACCEPTED: {response.status}{NOT_ACCEPTED_REASONS.get(response.status, '')}")
         return EXIT_NOT_APPROVED
 
-    # Refuse to consume if the file changed while waiting for the button.
+    # Refuse to consume if the file changed while waiting for the person.
     if sha256_file(args.file) != operation.digest:
         raise ValueError("File changed during approval.")
 
@@ -313,7 +332,7 @@ def ttl_seconds(text):
 def build_parser():
     parser = argparse.ArgumentParser(
         prog="signer-lab",
-        description="Host client for the button-approved firmware signer.",
+        description="Host client for the firmware signer approved on its secure element.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
 

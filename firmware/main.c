@@ -1,7 +1,6 @@
 #include <stdint.h>
 
 #include "approval.h"
-#include "display.h"
 #include "gpio.h"
 #include "protocol.h"
 #include "secure_element.h"
@@ -32,15 +31,6 @@ int main(void)
     for (;;) {
     }
 #endif
-
-    if (display_init()) {
-        uart_write("INFO DISPLAY SSD1306\r\n");
-        display_idle();
-    } else {
-        /* Approvals still work, but the person pressing the button cannot
-         * see what is being approved (threat T5). */
-        uart_write("WARN NO_DISPLAY\r\n");
-    }
 
     update_init();
     uart_write("Signer firmware started\r\n");

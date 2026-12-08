@@ -7,7 +7,6 @@
 #include <string.h>
 #include <sys/mman.h>
 
-#include "display.h"
 #include "flash.h"
 #include "gpio.h"
 #include "image.h"
@@ -104,6 +103,11 @@ void fuzz_flash_arm_fault(enum fuzz_fault fault, uint32_t keep, uint32_t mask)
     armed_fault = fault;
     armed_keep = keep;
     armed_mask = mask;
+}
+
+int fuzz_flash_fault_pending(void)
+{
+    return armed_fault != FUZZ_FAULT_NONE;
 }
 
 /* Returns the armed fault (and disarms it). */
@@ -228,7 +232,6 @@ void uart_write_u32(uint32_t value)
 
 /* --- GPIO, time, RNG ------------------------------------------------------ */
 
-int fuzz_button;
 int fuzz_led;
 int fuzz_rng_fail;
 uint32_t fuzz_rng_state = 1u;
@@ -237,11 +240,6 @@ volatile uint32_t system_milliseconds;
 void led_set(int on)
 {
     fuzz_led = on != 0;
-}
-
-int button_pressed(void)
-{
-    return fuzz_button;
 }
 
 void watchdog_kick(void)
@@ -264,44 +262,81 @@ int rng_fill(uint8_t *bytes, uint32_t length)
     return !fuzz_rng_fail;
 }
 
-/* --- display ---------------------------------------------------------------- */
-
-int fuzz_display_present = 1;
-int fuzz_display_fail;
-int fuzz_display_frames;
-char fuzz_display_shown[8][22];
-
-int display_hardware_init(void)
-{
-    return fuzz_display_present;
-}
-
-int display_hardware_show(const display_text text)
-{
-    if (fuzz_display_fail) {
-        return 0;
-    }
-    memcpy(fuzz_display_shown, text, sizeof(fuzz_display_shown));
-    ++fuzz_display_frames;
-    return 1;
-}
-
 /* --- secure element link ------------------------------------------------- */
 
 fuzz_se_link_fn fuzz_se_link;
 
+#define LINK_QUEUE 32u
+static char link_queue[LINK_QUEUE][256];
+static uint32_t link_first;
+static uint32_t link_count;
+
+void fuzz_se_link_clear(void)
+{
+    link_first = 0u;
+    link_count = 0u;
+}
+
+void fuzz_se_link_push(const char *line)
+{
+    if (link_count == LINK_QUEUE) {
+        return;                         /* lost, as on a full buffer */
+    }
+    snprintf(link_queue[(link_first + link_count) % LINK_QUEUE], 256, "%s", line);
+    ++link_count;
+}
+
 void se_link_init(void)
 {
+    fuzz_se_link_clear();
+}
+
+void se_link_send(const char *line)
+{
+    if (fuzz_se_link != NULL) {
+        fuzz_se_link(line);
+    }
+}
+
+int se_link_receive(char *line, uint32_t size)
+{
+    while (link_count != 0u) {
+        const char *next = link_queue[link_first];
+        size_t length = strlen(next);
+
+        link_first = (link_first + 1u) % LINK_QUEUE;
+        --link_count;
+        if (length != 0u && length < size) {
+            memcpy(line, next, length + 1u);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int se_link_wait(char *line, uint32_t size, uint32_t timeout_ms)
+{
+    (void)timeout_ms;
+    return se_link_receive(line, size);
 }
 
 int se_link_exchange(const char *request, char *reply, uint32_t reply_size,
                      uint32_t timeout_ms)
 {
     (void)timeout_ms;
-    if (fuzz_se_link == NULL || reply_size == 0u) {
+    if (reply_size < 5u) {
         return 0;
     }
-    return fuzz_se_link(request, reply, reply_size);
+    fuzz_se_link_clear();
+    se_link_send(request);
+    while (se_link_receive(reply, reply_size)) {
+        if (strncmp(reply, "SE ", 3) == 0 || strncmp(reply, "ERR ", 4) == 0 ||
+            strncmp(reply, "PENDING", 7) == 0 || strncmp(reply, "CANCELLED", 9) == 0) {
+            return 1;
+        }
+    }
+    reply[0] = '\0';
+    return 0;
 }
 
 /* --- reset ---------------------------------------------------------------- */

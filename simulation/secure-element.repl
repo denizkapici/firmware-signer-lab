@@ -1,1 +1,17 @@
 using "platforms/cpus/stm32f4.repl"
+
+oled: Mocks.SSD1306 @ i2c1 0x3C
+
+// Rotary encoder with push switch (EC11): contacts to ground with
+// pull-ups, so a pressed (closed) contact reads 0 ("invert").
+encoderA: Miscellaneous.Button @ gpioPortB
+    invert: true
+    -> gpioPortB@12
+
+encoderB: Miscellaneous.Button @ gpioPortB
+    invert: true
+    -> gpioPortB@13
+
+encoderSwitch: Miscellaneous.Button @ gpioPortB
+    invert: true
+    -> gpioPortB@14

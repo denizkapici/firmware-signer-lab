@@ -4,22 +4,22 @@
 #include <stdint.h>
 
 /*
- * Approval display (threat T5): while a request waits for the button, the
- * display shows what will be signed, so the person pressing the button
- * can compare it with what the host asked for:
+ * The secure element's display (threat T5, trusted path): what the person
+ * approves is shown by the part that signs, so a compromised signer MCU
+ * cannot show one request and have another signed. The approval screen:
  *
- *   APPROVE?
+ *   APPROVE ID <first 8 hex digits of the request ID>
  *   TARGET:
  *   <target, upper case, up to two lines>
  *
  *   DIGEST FIRST/LAST:
  *   <first 16 hex digits of the digest, in groups of 4>
  *   <last 16 hex digits>
- *   ID <first 8 hex digits of the request ID>
+ *    4821 1937>0254 7710      (the codes; '>' marks the selected one)
  *
- * The host prints the same lines (signer_lab.protocol.display_lines).
- * The display is optional hardware: without one, approvals work as
- * before (LED only) and the device reports WARN NO_DISPLAY at start.
+ * The host prints the first seven lines and the code to choose
+ * (signer_lab.protocol.approval_lines, confirmation_code). Without a
+ * display nothing can be approved.
  */
 
 #define DISPLAY_LINES   8u
@@ -31,15 +31,15 @@ typedef char display_text[DISPLAY_LINES][DISPLAY_COLUMNS + 1u];
 int display_init(void);
 int display_present(void);
 
-void display_idle(void);
+/* The approval screen above, `selected` marked with '>'. Returns 0 if
+ * there is no display, it could not be updated, or the fields are
+ * malformed: the request must then not be offered for approval. */
+int display_approval(const char *request_id, const char *digest, const char *target,
+                     const uint16_t codes[4], uint32_t selected);
 
-/* Shows a pending request. Returns 0 only if a display is present but
- * could not be updated: the request must then not be offered for
- * approval. */
-int display_request(const char *request_id, const char *digest, const char *target);
-
-/* Shows the outcome of a request: a title and an optional detail line. */
-void display_result(const char *title, const char *detail);
+/* Shows up to DISPLAY_LINES lines (null for an empty line), in upper
+ * case. Returns 0 if a display is present but could not be updated. */
+int display_lines(const char *const lines[DISPLAY_LINES]);
 
 /* Output layer, implemented by ssd1306.c (and by the fuzz platform). */
 int display_hardware_init(void);

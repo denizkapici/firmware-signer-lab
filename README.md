@@ -2,22 +2,27 @@
 
 [![Firmware CI](https://github.com/denizkapici/firmware-signer-lab/actions/workflows/firmware-ci.yml/badge.svg)](https://github.com/denizkapici/firmware-signer-lab/actions/workflows/firmware-ci.yml)
 
-A button-approved release signer: a custom STM32F407 board, bare-metal
-firmware that signs a release only after a physical button press, and a
-host client that turns that signature into a single-use deployment
-approval. Developed and tested entirely in simulation (Renode) and CI.
+A release signer with a trusted screen: a custom STM32F407 board,
+bare-metal firmware that signs a release only after a person, on the
+device's own display and rotary encoder, checks the request and chooses
+the code the host printed, and a host client that turns that signature
+into a single-use deployment approval. Developed and tested entirely in
+simulation (Renode) and CI.
 
-> **Status: lab project (v0.10).** A secure element (a second MCU)
+> **Status: lab project (v0.11).** A secure element (a second MCU)
 > generates the device's Ed25519 key on first boot from the hardware RNG,
 > keeps it and only ever reveals the public key; the signer MCU that talks
-> to the host never holds it. Every signature carries a monotonic counter
-> stored in the secure element's flash. A
+> to the host never holds it. The secure element also has the display, the
+> encoder and a 6-digit PIN (Argon2, key erased after 10 wrong PINs), and
+> no command that signs: only a person at its screen can approve. Every
+> signature carries a monotonic counter stored in the secure element's
+> flash. A
 > secure bootloader starts only firmware signed with the release key, and
 > updates over the UART go to an A/B slot with automatic rollback. Releases
 > are signed (minisign-compatible) after a reviewer approves them, with
 > build provenance. In simulation the secure element is an ordinary STM32,
 > so protect a real board with read-out protection; see
-> [secure element](docs/secure-element.md), [key management](docs/key-management.md), the
+> [trusted UI](docs/trusted-ui.md), [secure element](docs/secure-element.md), [key management](docs/key-management.md), the
 > [threat model](docs/threat-model.md) and the [roadmap](docs/roadmap.md).
 
 ## How it works
@@ -26,15 +31,18 @@ approval. Developed and tested entirely in simulation (Renode) and CI.
 sequenceDiagram
     participant CI as CI / release job
     participant Host as signer-lab (host)
-    participant Dev as Signer device (STM32F407)
+    participant Dev as Signer device (signer MCU + secure element)
     participant User as Human
 
     Note over Host,Dev: once: signer-lab enroll (PUBKEY) stores the device public key
+    Note over Dev,User: after every start: the PIN is entered on the secure element
     CI->>Host: approve firmware.bin --target staging
     Host->>Host: SHA-256, random 128-bit ID, expiry<br/>register operation in SQLite
+    Host->>User: prints the confirmation code and the expected screen
     Host->>Dev: REQUEST3 id digest target expiry
+    Dev->>Dev: secure element shows the request and four codes
     Dev-->>Host: PENDING3 ... (LED on)
-    User->>Dev: presses button (fresh press, debounced)
+    User->>Dev: compares the screen, chooses the host's code with the encoder
     Dev->>Dev: counter = counter + 1 (stored in flash)<br/>Ed25519 sign "SIGNER-LAB-V3 id digest target expiry counter"
     Dev-->>Host: APPROVED3 ... counter signature
     Host->>Host: verify signature, re-hash file, counter newer?<br/>consume operation (once)
@@ -51,13 +59,13 @@ receipt can be verified offline later.
 
 | Part | Contents |
 | --- | --- |
-| [`hardware/`](hardware/) | KiCad 10 project: STM32F407VGT6 (LQFP-100), AP2112K-3.3 regulator, SWD, UART header, reset and approve buttons, status LED. 2-layer, 60 × 50 mm, ERC/DRC clean. |
-| [`firmware/`](firmware/) | C11 and Thumb-2 assembly, no HAL or libc. Secure element firmware ([`firmware/se/`](firmware/se/)): key store, counter and signing on a second MCU. Secure bootloader ([`firmware/boot/`](firmware/boot/)) with A/B slots, trial boot, rollback and anti-rollback. Application: startup and full vector table, interrupt-driven UART with ring buffer, approval state machine, hardware RNG and flash drivers, on-device key generation and key store, wear-levelled monotonic counter in flash, approval display (SSD1306 OLED over I2C), fault reporting, watchdog, Ed25519 via vendored [Monocypher](https://monocypher.org) 4.0.3. |
-| [`simulation/`](simulation/) | Renode platform matching the board's pins (UART4, PA0 button, PD12 LED, I2C1 display, USART3 to the secure element, which is a second simulated MCU), with a C# model of the SSD1306 display ([`SSD1306.cs`](simulation/SSD1306.cs)). |
+| [`hardware/`](hardware/) | KiCad 10 project (revision A): STM32F407VGT6 (LQFP-100), AP2112K-3.3 regulator, SWD, UART header, reset and approve buttons, status LED. 2-layer, 60 × 50 mm, ERC/DRC clean. The secure element, its display and encoder are not in it yet (revision B); the approve button is no longer used by the firmware. |
+| [`firmware/`](firmware/) | C11 and Thumb-2 assembly, no HAL or libc. Secure element firmware ([`firmware/se/`](firmware/se/)): key store, counter, signing, PIN store, rotary encoder and the approval display (SSD1306 OLED over I2C) on a second MCU. Secure bootloader ([`firmware/boot/`](firmware/boot/)) with A/B slots, trial boot, rollback and anti-rollback. Application: startup and full vector table, interrupt-driven UARTs with ring buffers (host and secure element), approval state machine, hardware RNG and flash drivers, on-device key generation and key store, wear-levelled monotonic counter in flash, fault reporting, watchdog, Ed25519 (and Argon2i in the secure element) via vendored [Monocypher](https://monocypher.org) 4.0.3. |
+| [`simulation/`](simulation/) | Renode platform matching the board's pins (UART4, PD12 LED, USART3 to the secure element, which is a second simulated MCU with the I2C1 display and the encoder on PB12–PB14), with a C# model of the SSD1306 display ([`SSD1306.cs`](simulation/SSD1306.cs)). |
 | [`host/signer_lab/`](host/signer_lab/) | Python client: V3 protocol, PTY/serial transport, receipts, SQLite single-use store with per-device counter tracking, CLI. |
-| [`fuzz/`](fuzz/) | libFuzzer targets with ASan/UBSan for the command handling, the secure element and its client, the bootloader's image check and the flash logs, on the unchanged firmware sources with simulated flash and fault injection ([fuzzing](docs/fuzzing.md)). |
-| [`tests/`](tests/) | 145 Python unit tests (including the bootloader's C verifier and the display text built for the host); 64 Robot Framework tests in Renode, with the signer MCU and the secure element as two machines (approval display contents, secure boot accept/reject paths, A/B update, rollback and downgrade refusal, firmware behaviour, key generation and persistence, counter persistence, rotation and torn writes, end-to-end host ↔ firmware, Ed25519 on Cortex-M4). |
-| [`docs/`](docs/) | [Protocol](docs/protocol.md), [secure boot](docs/secure-boot.md), [secure element](docs/secure-element.md), [releases](docs/release.md), [fuzzing](docs/fuzzing.md), [key management](docs/key-management.md), [threat model](docs/threat-model.md), [roadmap](docs/roadmap.md). |
+| [`fuzz/`](fuzz/) | libFuzzer targets with ASan/UBSan for the command handling, the secure element and its client, its PIN store and user interface, the bootloader's image check and the flash logs, on the unchanged firmware sources with simulated flash and fault injection ([fuzzing](docs/fuzzing.md)). |
+| [`tests/`](tests/) | 149 Python unit tests (including the bootloader's C verifier and the approval screen built for the host); 69 Robot Framework tests in Renode, with the signer MCU and the secure element as two machines (PIN entry, lockout and wipe, approval by choosing the code, screen contents, display failures, secure boot accept/reject paths, A/B update, rollback and downgrade refusal, firmware behaviour, key generation and persistence, counter persistence, rotation and torn writes, end-to-end host ↔ firmware, Ed25519 on Cortex-M4). |
+| [`docs/`](docs/) | [Protocol](docs/protocol.md), [trusted UI](docs/trusted-ui.md), [secure boot](docs/secure-boot.md), [secure element](docs/secure-element.md), [releases](docs/release.md), [fuzzing](docs/fuzzing.md), [key management](docs/key-management.md), [threat model](docs/threat-model.md), [roadmap](docs/roadmap.md). |
 
 ## Quick start
 
@@ -93,23 +101,30 @@ Terminal 1 starts the simulated board with its UART on `/tmp/signer-uart`:
 ```
 
 Every new Renode session is a new, blank chip: the board generates a key
-on boot. In terminal 2, enrol it once, then ask for approval:
+on boot. In terminal 2, enrol it once:
 
 ```bash
 ./scripts/signer-lab enroll --port /tmp/signer-uart --key-out /tmp/device.hex
+```
 
+The secure element asks for a new PIN. In the Renode monitor (terminal 1)
+you are the person at its encoder: `runMacro $cw` and `runMacro $ccw` turn
+it one detent, `runMacro $press` presses it, `runMacro $screen` prints its
+display. For the PIN `000000`, run `runMacro $press` twelve times (six
+digits, twice). Then ask for approval in terminal 2:
+
+```bash
 ./scripts/signer-lab approve firmware/build/signer.bin \
   --port /tmp/signer-uart --database /tmp/approvals.sqlite3 \
   --target staging --receipt-out /tmp/approval.json \
   --public-key-file /tmp/device.hex
 ```
 
-Press the button in the Renode monitor (terminal 1):
-
-```
-sysbus.gpioPortA.approveButton Press
-sysbus.gpioPortA.approveButton Release
-```
+It prints a code (for example `CODE 7639`) and the lines the secure
+element should show. In terminal 1, `runMacro $screen` shows the request
+and four codes with a `>` marker; turn the marker to the printed code
+with `runMacro $cw` and choose it with `runMacro $press`
+([trusted UI](docs/trusted-ui.md)).
 
 Then verify the receipt offline, and see that it cannot be used twice:
 
@@ -161,14 +176,15 @@ Actions are pinned to commit SHAs and kept up to date by Dependabot.
 
 - The key is in the secure element, not in the signer MCU (v0.10). The
   simulated secure element is an ordinary STM32 whose flash a debugger
-  can read without read-out protection (threat T1), and it signs whatever
-  the signer MCU asks for after the button press that MCU observes (T6).
-  Neither the secure element nor its link is in the KiCad schematic yet.
+  can read without read-out protection (threat T1); a read-out PIN hash
+  can be brute-forced (a million values). Neither the secure element nor
+  its link, display and encoder are in the KiCad schematic yet.
   Enrolment is trust on first use (T2a).
-- The approval display (v0.9) shows the target and 32 of the 64 digest
-  digits; the person must compare them with the host's lines. Without a
-  display the button only proves presence (threat T5). The display header
-  is not in the KiCad schematic yet.
+- The secure element's screen (v0.11) shows the target and 32 of the 64
+  digest digits; the person must compare them with the host's lines,
+  and against a compromised host with an independent record (threat T5).
+  The 4-digit confirmation code makes the person look at both, but is not
+  a cryptographic binding. An unlocked device stays unlocked until reset.
 - Single use and the counter high-water mark are both kept in the host
   database; rolling it back re-opens approvals (threat T7). The device
   counter makes such a rollback visible but does not prevent it.

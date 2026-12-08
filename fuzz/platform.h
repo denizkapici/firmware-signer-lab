@@ -57,6 +57,9 @@ enum fuzz_fault {
  * `mask` is ANDed into the next word, so it is only partly programmed. */
 void fuzz_flash_arm_fault(enum fuzz_fault fault, uint32_t keep, uint32_t mask);
 
+/* An armed fault has not been used by a flash operation yet. */
+int fuzz_flash_fault_pending(void);
+
 /* Set when an armed power cut happened; cleared by the caller. */
 extern int fuzz_power_cut;
 
@@ -65,7 +68,6 @@ extern int fuzz_power_cut;
 void fuzz_output_clear(void);
 const char *fuzz_output(size_t *length);
 
-extern int fuzz_button;            /* input: 1 = pressed */
 extern int fuzz_led;               /* output */
 extern int fuzz_rng_fail;          /* input: make the RNG report an error */
 extern uint32_t fuzz_rng_state;    /* input: deterministic RNG seed */
@@ -84,20 +86,47 @@ void fuzz_reset_update(uint32_t running_slot_address);
 void fuzz_reset_bootstate(void);
 void fuzz_reset_counter(void);
 void fuzz_reset_keystore(void);
+void fuzz_reset_pin_store(void);
 
-/* --- display ---------------------------------------------------------- */
+/* --- secure element user interface (fuzz_ui) ------------------------ */
 
-/* The display output layer (display_hardware_* in display.h). */
-extern int fuzz_display_present;   /* input: a display answers at init */
-extern int fuzz_display_fail;      /* input: drawing fails */
-extern int fuzz_display_frames;    /* output: frames drawn */
-extern char fuzz_display_shown[8][22]; /* output: last frame */
+/* fuzz/wrap_encoder.c: the encoder's input register. Bits 12 (A), 13 (B)
+ * and 14 (switch) are the pins; 0 = contact closed. */
+extern uint32_t fuzz_gpiob_idr;
+void fuzz_reset_encoder(void);
+void fuzz_reset_ui_module(void);    /* fuzz/wrap_ui.c: the real ui.c */
+
+/* fuzz/display_stub.c: the display (display_hardware_* in display.h). */
+extern int fuzz_display_present;    /* input: a display answers at init */
+extern int fuzz_display_fail;       /* input: updates fail */
+extern uint32_t fuzz_display_frames; /* output: frames shown */
+extern char fuzz_display_shown[8][22]; /* output: what the person sees */
+void fuzz_reset_display(void);
 
 /* --- secure element link ------------------------------------------------- */
 
-/* se_link_exchange() (firmware/se_link.h) calls this. NULL: no answer. */
-typedef int (*fuzz_se_link_fn)(const char *request, char *reply, uint32_t reply_size);
+/* The signer MCU's side of the link (firmware/se_link.h). Every line it
+ * sends goes to fuzz_se_link (NULL: nobody listens), which answers by
+ * queueing lines with fuzz_se_link_push(); se_link_receive() and
+ * se_link_wait() take them in order, se_link_exchange() first drops the
+ * queue. A line too long for the reader's buffer is dropped, as on the
+ * device. */
+typedef void (*fuzz_se_link_fn)(const char *line);
 extern fuzz_se_link_fn fuzz_se_link;
+void fuzz_se_link_push(const char *line);
+void fuzz_se_link_clear(void);
+
+/* --- secure element user interface (fuzz/ui_stub.c) ---------------------- */
+
+extern int fuzz_ui_locked;          /* input: the PIN has not been entered */
+extern int fuzz_ui_fail;            /* input: ui_approval_start() fails */
+extern uint32_t fuzz_ui_code;       /* output: code shown with the request */
+extern char fuzz_ui_shown[3][65];   /* output: request ID, digest, target shown */
+void fuzz_reset_ui(void);
+int fuzz_ui_approving(void);
+/* The person chooses the code shown (correct) or another one: UI_APPROVED
+ * or UI_REJECTED, or UI_NONE if nothing is shown. */
+int fuzz_ui_choose(int correct);
 
 /* --- signed images ------------------------------------------------------- */
 

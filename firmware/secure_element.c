@@ -6,14 +6,19 @@
 
 #define INFO_TIMEOUT_MS 300u
 #define INFO_ATTEMPTS   5u
-/* Generous: an Ed25519 signature and a flash write on the secure element. */
-#define SIGN_TIMEOUT_MS 2000u
+/* REQUEST and CANCEL are answered at once (the outcome comes later). */
+#define REPLY_TIMEOUT_MS 1000u
 #define COUNTER_LIMIT   0xFFFFFFFEu
 
 static int present;
 static int key_ready;
 static uint8_t public_key[32];
 static uint32_t counter;
+
+/* The pending request, "<request_id> <digest> <target> <expires_at>",
+ * to check the signature in the outcome against. */
+static char fields[152];
+static int waiting;
 
 static int starts_with(const char *text, const char *prefix)
 {
@@ -85,6 +90,7 @@ void se_init(void)
     present = 0;
     key_ready = 0;
     counter = 0u;
+    waiting = 0;
 
     /* The secure element may still be starting (generating its key). */
     for (uint32_t attempt = 0u; attempt < INFO_ATTEMPTS && !present; ++attempt) {
@@ -159,62 +165,85 @@ static uint32_t append(char *out, uint32_t length, const char *text)
     return length;
 }
 
-const char *se_sign(const char *request_id, const char *digest, const char *target,
-                    const char *expires_at, uint32_t *signed_counter, uint8_t signature[64])
+const char *se_request(const char *request_id, const char *digest, const char *target,
+                       const char *expires_at)
 {
-    /* "SIGN " + 32 + 1 + 64 + 1 + 32 + 1 + 16 = 152 at most (fields are
+    /* "REQUEST " + 32 + 1 + 64 + 1 + 32 + 1 + 16 = 155 at most (fields are
      * validated by the caller). */
     char request[160];
     char reply[160];
-    char message[200];
     uint32_t length = 0u;
-    uint32_t value = 0u;
-    const char *cursor;
 
     if (!se_ready()) {
         return "NO_KEY";
     }
+    waiting = 0;
+    length = append(fields, length, request_id);
+    fields[length++] = ' ';
+    length = append(fields, length, digest);
+    fields[length++] = ' ';
+    length = append(fields, length, target);
+    fields[length++] = ' ';
+    length = append(fields, length, expires_at);
+    fields[length] = '\0';
 
-    length = append(request, length, "SIGN ");
-    length = append(request, length, request_id);
-    request[length++] = ' ';
-    length = append(request, length, digest);
-    request[length++] = ' ';
-    length = append(request, length, target);
-    request[length++] = ' ';
-    length = append(request, length, expires_at);
+    length = append(request, 0u, "REQUEST ");
+    length = append(request, length, fields);
     request[length] = '\0';
 
-    if (!se_link_exchange(request, reply, sizeof(reply), SIGN_TIMEOUT_MS)) {
+    if (!se_link_exchange(request, reply, sizeof(reply), REPLY_TIMEOUT_MS)) {
         return "SECURE_ELEMENT_FAILURE";
+    }
+    if (starts_with(reply, "PENDING") && reply[7] == '\0') {
+        waiting = 1;
+        return 0;
+    }
+    if (starts_with(reply, "ERR LOCKED")) {
+        return "LOCKED";
+    }
+    if (starts_with(reply, "ERR BUSY")) {
+        return "BUSY";
     }
     if (starts_with(reply, "ERR NO_KEY")) {
         return "NO_KEY";
     }
-    if (starts_with(reply, "ERR COUNTER_FAILURE")) {
-        return "COUNTER_FAILURE";
+    if (starts_with(reply, "ERR UI_FAILURE")) {
+        return "DISPLAY_FAILURE";
     }
-    if (starts_with(reply, "ERR SIGNING_FAILED")) {
-        return "SIGNING_FAILED";
-    }
-    if (!starts_with(reply, "SIG ")) {
-        return "SECURE_ELEMENT_FAILURE";
-    }
+    return "SECURE_ELEMENT_FAILURE";
+}
 
-    cursor = parse_counter(reply + 4, &value);
+static int text_equal(const char *a, const char *b)
+{
+    while (*a != '\0' && *a == *b) {
+        ++a;
+        ++b;
+    }
+    return *a == *b;
+}
+
+/* "SIG <counter> <signature>": checked before it leaves the device, so a
+ * damaged link or a misbehaving secure element cannot produce a bad
+ * approval. */
+static enum se_outcome approved(const char *line, uint32_t *signed_counter,
+                                uint8_t signature[64], const char **error)
+{
+    char message[200];
+    uint32_t length;
+    uint32_t value = 0u;
+    const char *cursor = parse_counter(line + 4, &value);
+
+    *error = "SECURE_ELEMENT_FAILURE";
     if (cursor == 0 || *cursor != ' ' || value <= counter || value == 0u) {
-        return "SECURE_ELEMENT_FAILURE";
+        return SE_FAILED;
     }
     cursor = parse_hex(cursor + 1, signature, 64u);
     if (cursor == 0 || *cursor != '\0') {
-        return "SECURE_ELEMENT_FAILURE";
+        return SE_FAILED;
     }
 
-    /* Check the signature before it leaves the device: a damaged link or
-     * a misbehaving secure element must not produce a bad approval. */
-    length = 0u;
-    length = append(message, length, "SIGNER-LAB-V3 ");
-    length = append(message, length, request + 5);
+    length = append(message, 0u, "SIGNER-LAB-V3 ");
+    length = append(message, length, fields);
     message[length++] = ' ';
     {
         char digits[11];
@@ -229,10 +258,75 @@ const char *se_sign(const char *request_id, const char *digest, const char *targ
         }
     }
     if (crypto_ed25519_check(signature, public_key, (const uint8_t *)message, length) != 0) {
-        return "SECURE_ELEMENT_FAILURE";
+        return SE_FAILED;
     }
 
     counter = value;
     *signed_counter = value;
-    return 0;
+    *error = 0;
+    return SE_APPROVED;
+}
+
+/* The outcome a line reports, or SE_WAITING for any other line. */
+static enum se_outcome outcome(const char *line, uint32_t *signed_counter,
+                               uint8_t signature[64], const char **error)
+{
+    if (starts_with(line, "SIG ")) {
+        return approved(line, signed_counter, signature, error);
+    }
+    if (text_equal(line, "REJECTED")) {
+        return SE_REJECTED;
+    }
+    if (text_equal(line, "TIMEOUT")) {
+        return SE_TIMED_OUT;
+    }
+    if (text_equal(line, "ERR COUNTER_FAILURE")) {
+        *error = "COUNTER_FAILURE";
+        return SE_FAILED;
+    }
+    if (text_equal(line, "ERR SIGNING_FAILED")) {
+        *error = "SIGNING_FAILED";
+        return SE_FAILED;
+    }
+    return SE_WAITING;
+}
+
+enum se_outcome se_poll(uint32_t *signed_counter, uint8_t signature[64], const char **error)
+{
+    char line[SE_LINK_LINE_MAX + 1u];
+
+    while (waiting && se_link_receive(line, sizeof(line))) {
+        enum se_outcome result = outcome(line, signed_counter, signature, error);
+        if (result != SE_WAITING) {
+            waiting = 0;
+            return result;
+        }
+    }
+    return SE_WAITING;
+}
+
+enum se_outcome se_cancel(uint32_t *signed_counter, uint8_t signature[64], const char **error)
+{
+    char line[SE_LINK_LINE_MAX + 1u];
+
+    if (!waiting) {
+        return SE_CANCELLED;
+    }
+    /* No flush here: the outcome may already be on its way. */
+    se_link_send("CANCEL");
+    while (se_link_wait(line, sizeof(line), REPLY_TIMEOUT_MS)) {
+        enum se_outcome result = outcome(line, signed_counter, signature, error);
+        if (result != SE_WAITING) {
+            /* It came first: CANCEL gets "ERR NOT_PENDING", dropped later. */
+            waiting = 0;
+            return result;
+        }
+        if (text_equal(line, "CANCELLED") || text_equal(line, "ERR NOT_PENDING")) {
+            break;
+        }
+    }
+    /* Cancelled, or the secure element no longer knows the request (it
+     * restarted) or does not answer: nothing will be signed. */
+    waiting = 0;
+    return SE_CANCELLED;
 }

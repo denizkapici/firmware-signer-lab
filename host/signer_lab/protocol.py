@@ -14,6 +14,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 PROTOCOL = "SIGNER-LAB-V3"
+CODE_PROTOCOL = "SIGNER-LAB-CODE-V1"
 MAX_EXPIRY = 2**53 - 1
 MAX_COUNTER = 0xFFFFFFFE
 
@@ -24,7 +25,7 @@ EXPIRY_PATTERN = re.compile(r"[1-9][0-9]{0,15}")
 COUNTER_PATTERN = re.compile(r"[1-9][0-9]{0,9}")
 SIGNATURE_PATTERN = re.compile(r"[0-9a-f]{128}")
 
-STATUSES = ("PENDING3", "APPROVED3", "CANCELLED3", "TIMEOUT3")
+STATUSES = ("PENDING3", "APPROVED3", "REJECTED3", "CANCELLED3", "TIMEOUT3")
 
 
 def sha256_file(path):
@@ -75,24 +76,35 @@ def _groups(digits):
     return " ".join(digits[i:i + 4] for i in range(0, len(digits), 4)).upper()
 
 
-def display_lines(request_id, digest, target):
-    """The 8 lines a device with a display shows for a pending request.
+def approval_lines(request_id, digest, target):
+    """The first 7 lines of the secure element's approval screen.
 
-    The same text as firmware/display.c: the person pressing the button
-    compares it with what the host printed.
+    The same text as display_approval() in firmware/display.c; the 8th
+    line holds the four codes to choose from, at random places.
     """
     validate_fields(request_id, digest, target, 1)
     target = target.upper()
     return [
-        "APPROVE?",
+        "APPROVE ID " + request_id[:8].upper(),
         "TARGET:",
         target[:DISPLAY_COLUMNS],
         target[DISPLAY_COLUMNS:],
         "DIGEST FIRST/LAST:",
         _groups(digest[:16]),
         _groups(digest[48:]),
-        "ID " + request_id[:8].upper(),
     ]
+
+
+def confirmation_code(request_id, digest, target, expires_at):
+    """The 4-digit code the host prints for a request (as text, "0042").
+
+    The secure element computes the same code from the request it was
+    given (firmware/signer_crypto.c) and shows it among three random ones:
+    the person approves by choosing the code the host printed.
+    """
+    fields = encoded_fields(request_id, digest, target, expires_at)
+    digest_bytes = hashlib.sha512(f"{CODE_PROTOCOL} {fields}".encode("ascii")).digest()
+    return f"{int.from_bytes(digest_bytes[:4], 'big') % 10000:04d}"
 
 
 def approval_message(request_id, digest, target, expires_at, counter):

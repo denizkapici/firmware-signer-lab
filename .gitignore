@@ -29,3 +29,6 @@ __pycache__/
 # Fuzzing output (binaries, generated seeds, grown corpus, crashes)
 /fuzz/build/
 /logs/
+
+# nano backup files
+*.save

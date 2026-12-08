@@ -1,7 +1,14 @@
 *** Settings ***
 Documentation     The secure element: a second simulated STM32F407 running
 ...               firmware/build/secure-element.elf, connected to the signer
-...               MCU's USART3 (PB10/PB11) through a UART hub.
+...               MCU's USART3 (PB10/PB11) through a UART hub, with its own
+...               display and rotary encoder.
+Library           Process
+Library           String
+
+*** Variables ***
+# The PIN the tests set. Zeros: entering it needs no turns, only presses.
+${TEST_PIN}       000000
 
 *** Keywords ***
 Create Secure Element
@@ -11,10 +18,13 @@ Create Secure Element
     # Renode 1.17 can deadlock when two machines exchange UART bytes.
     Execute Command    emulation SetGlobalSerialExecution true
     Execute Command    mach create "SecureElement"
+    Execute Command    include @${CURDIR}/../simulation/SSD1306.cs
     Execute Command    machine LoadPlatformDescription @${CURDIR}/../simulation/secure-element.repl
     Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-16k.bin 0x08008000
     Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-16k.bin 0x0800C000
     Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-64k.bin 0x08010000
+    Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-128k.bin 0x08020000
+    Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-128k.bin 0x08040000
     Execute Command    macro reset "sysbus LoadELF @${CURDIR}/../firmware/build/secure-element.elf"
     Execute Command    runMacro $reset
 
@@ -45,3 +55,113 @@ Secure Element Flash Word Should Be
     [Arguments]    ${address}    ${expected}
     ${word}=    On Secure Element    sysbus ReadDoubleWord ${address}
     Should Be Equal As Integers    ${word.strip()}    ${expected}
+
+Set Encoder Contact
+    [Documentation]    encoderA, encoderB or encoderSwitch: Press closes the
+    ...                contact (the pin reads 0), Release opens it.
+    [Arguments]    ${contact}    ${action}
+    On Secure Element    sysbus.gpioPortB.${contact} ${action}
+    Execute Command    emulation RunFor "0.002"
+
+Turn Encoder Clockwise
+    [Documentation]    One detent: A and B go 11 -> 01 -> 00 -> 10 -> 11.
+    [Arguments]    ${clicks}=1
+    FOR    ${click}    IN RANGE    ${clicks}
+        Set Encoder Contact    encoderA    Press
+        Set Encoder Contact    encoderB    Press
+        Set Encoder Contact    encoderA    Release
+        Set Encoder Contact    encoderB    Release
+    END
+
+Turn Encoder Counterclockwise
+    [Arguments]    ${clicks}=1
+    FOR    ${click}    IN RANGE    ${clicks}
+        Set Encoder Contact    encoderB    Press
+        Set Encoder Contact    encoderA    Press
+        Set Encoder Contact    encoderB    Release
+        Set Encoder Contact    encoderA    Release
+    END
+
+Press Encoder
+    On Secure Element    sysbus.gpioPortB.encoderSwitch Press
+    Execute Command    emulation RunFor "0.050"
+    On Secure Element    sysbus.gpioPortB.encoderSwitch Release
+    Execute Command    emulation RunFor "0.050"
+
+Enter PIN On Secure Element
+    [Documentation]    Each digit starts at 0: turn to it, then press.
+    [Arguments]    ${pin}
+    ${digits}=    Evaluate    [int(digit) for digit in $pin]
+    FOR    ${digit}    IN    @{digits}
+        Turn Encoder Clockwise    ${digit}
+        Press Encoder
+    END
+
+Secure Element Display Should Show
+    [Arguments]    @{expected}
+    ${frame}=    On Secure Element    sysbus.i2c1.oled Frame
+    ${result}=    Run Process    %{SIGNER_HOST_PYTHON=python3}    ${CURDIR}/oled.py
+    ...    expect    ${frame}    @{expected}
+    Should Be Equal As Integers    ${result.rc}    0    ${result.stdout}${result.stderr}
+
+PIN Entry Should Show
+    [Documentation]    The secure element's PIN entry screen, all 8 lines.
+    [Arguments]    ${title}    ${entry}    ${notice}=${EMPTY}    ${tries}=${EMPTY}
+    Secure Element Display Should Show    ${title}    ${EMPTY}    ${entry}    ${EMPTY}
+    ...    ${notice}    ${tries}    TURN: CHANGE DIGIT    PRESS: NEXT DIGIT
+
+Run Then Check PIN Entry
+    [Documentation]    Lets the emulation run (Argon2 takes a while), then checks.
+    [Arguments]    ${title}    ${entry}    ${notice}=${EMPTY}    ${tries}=${EMPTY}
+    Execute Command    emulation RunFor "0.100"
+    PIN Entry Should Show    ${title}    ${entry}    ${notice}    ${tries}
+
+Run Then Check Secure Element Display
+    [Arguments]    @{expected}
+    Execute Command    emulation RunFor "0.100"
+    Secure Element Display Should Show    @{expected}
+
+Secure Element Should Become Unlocked
+    Wait Until Keyword Succeeds    100x    0s    Run Then Check Secure Element Display
+    ...    SIGNER LAB    ${EMPTY}    READY    ${EMPTY}    UNLOCKED
+
+Set PIN On Secure Element
+    [Arguments]    ${pin}
+    Enter PIN On Secure Element    ${pin}
+    Enter PIN On Secure Element    ${pin}
+    Secure Element Should Become Unlocked
+
+Secure Element Display Text
+    ${frame}=    On Secure Element    sysbus.i2c1.oled Frame
+    ${result}=    Run Process    %{SIGNER_HOST_PYTHON=python3}    ${CURDIR}/oled.py
+    ...    text    ${frame}
+    @{lines}=    Split To Lines    ${result.stdout}
+    RETURN    ${lines}
+
+Unlock Secure Element
+    [Documentation]    Sets the test PIN on a new secure element, or enters it
+    ...                after the secure element restarted.
+    @{lines}=    Secure Element Display Text
+    IF    $lines[0] == 'SET A PIN'
+        Set PIN On Secure Element    ${TEST_PIN}
+    ELSE IF    $lines[0] == 'ENTER PIN'
+        Enter PIN On Secure Element    ${TEST_PIN}
+        Secure Element Should Become Unlocked
+    END
+
+Choose Code On Secure Element
+    [Documentation]    Checks the approval screen, then moves the marker to the
+    ...                code the host prints for the request (or, with
+    ...                correct=False, to another one) and presses.
+    [Arguments]    ${fields}    ${correct}=${True}
+    @{parts}=    Split String    ${fields}
+    ${code}=    Run Process    %{SIGNER_HOST_PYTHON=python3}    ${CURDIR}/oled.py
+    ...    code    @{parts}
+    Should Be Equal As Integers    ${code.rc}    0    ${code.stderr}
+    ${frame}=    On Secure Element    sysbus.i2c1.oled Frame
+    ${result}=    Run Process    %{SIGNER_HOST_PYTHON=python3}    ${CURDIR}/oled.py
+    ...    approval    ${frame}    ${parts}[0]    ${parts}[1]    ${parts}[2]    ${code.stdout.strip()}
+    Should Be Equal As Integers    ${result.rc}    0    ${result.stdout}${result.stderr}
+    ${clicks}=    Evaluate    (int($result.stdout) + (0 if $correct else 1)) % 4
+    Turn Encoder Clockwise    ${clicks}
+    Press Encoder

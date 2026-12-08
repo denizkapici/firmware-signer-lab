@@ -1,19 +1,23 @@
 /*
  * Secure element firmware: a second microcontroller that holds the device
- * key and the approval counter, and signs approvals for the signer MCU.
- * It answers one command line at a time on UART4 (see se_protocol.h);
- * the signer MCU decides *whether* to sign (button, display), the secure
- * element is the only place that *can* sign.
+ * key, the approval counter and the PIN, and has its own display and
+ * encoder (docs/trusted-ui.md). It answers one command line at a time on
+ * UART4 (see se_protocol.h). The signer MCU can only ask for an approval:
+ * the person at this display decides, and only this chip can sign.
  */
 
 #include <stdint.h>
 
 #include "board.h"
 #include "counter.h"
+#include "display.h"
+#include "encoder.h"
 #include "keystore.h"
+#include "pin_store.h"
 #include "se_protocol.h"
 #include "system.h"
 #include "uart.h"
+#include "ui.h"
 
 int main(void);
 
@@ -29,6 +33,10 @@ int main(void)
     systick_init();
     uart_init();
 
+    /* First: a device that reached the PIN attempt limit is wiped
+     * (again, if the power was lost during the wipe). */
+    pin_store_init();
+
     /* keystore_init() reports on the link with INFO/WARN lines; the
      * signer MCU ignores them and asks INFO instead. */
     /* The key is generated in this boot if the key store was empty. */
@@ -36,9 +44,34 @@ int main(void)
     state = keystore_init();
     (void)counter_init();
     se_protocol_init(state, generated);
+    encoder_init(system_milliseconds);
+    (void)display_init();
+    ui_init();
 
     for (;;) {
         uint8_t byte;
+
+        enum ui_action action;
+
+        /* Read before the UART, so the encoder is polled even when no
+         * byte arrives. */
+        action = ui_event(encoder_poll(system_milliseconds));
+        if (action == UI_NONE) {
+            action = ui_poll(system_milliseconds);
+        }
+        if (action == UI_RESTART) {
+            SCB_AIRCR = SCB_AIRCR_SYSRESET;
+            for (;;) {
+            }
+        }
+        if (action != UI_NONE) {
+            /* The outcome of an approval, sent on its own. */
+            se_finish(action, reply, sizeof(reply));
+            if (reply[0] != '\0') {
+                uart_write(reply);
+                uart_write("\r\n");
+            }
+        }
 
         if (!uart_read_byte(&byte)) {
             continue;
@@ -59,7 +92,7 @@ int main(void)
         if (too_long || uart_take_overflow()) {
             uart_write("ERR TOO_LONG\r\n");
         } else if (length != 0u) {
-            se_handle(line, reply, sizeof(reply));
+            se_handle(line, reply, sizeof(reply), system_milliseconds);
             uart_write(reply);
             uart_write("\r\n");
         }

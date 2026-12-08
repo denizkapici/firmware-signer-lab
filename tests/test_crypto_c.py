@@ -14,6 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 
 import helpers
+from signer_lab import protocol
 
 ROOT = Path(__file__).resolve().parents[1]
 # The C code takes the seed as an argument; any test seed works.
@@ -53,6 +54,9 @@ class CryptoTests(unittest.TestCase):
             ctypes.c_uint32,
         ]
         cls.sign.restype = ctypes.c_int
+        cls.code = cls.library.signer_confirmation_code
+        cls.code.argtypes = [ctypes.c_char_p] * 4
+        cls.code.restype = ctypes.c_int32
 
     def sign_fields(self, fields, counter=1, seed=SEED):
         output = (ctypes.c_uint8 * 64)()
@@ -107,6 +111,27 @@ class CryptoTests(unittest.TestCase):
         result, signature = self.sign_fields(fields, 0xFFFFFFFE)
         self.assertEqual(result, 1)
         self.verify(signature, fields, 0xFFFFFFFE)
+
+    def code_for(self, fields):
+        return self.code(*(field.encode("ascii") for field in fields))
+
+    def test_confirmation_code_matches_python(self):
+        for fields in (
+            FIELDS,
+            ["a" * 32, "b" * 64, "production", "1800000000"],
+            ["0123456789abcdef" * 2, "f" * 64, "x", "1"],
+            ["a" * 32, "b" * 64, "x" * 32, "9007199254740991"],
+        ):
+            with self.subTest(fields=fields):
+                expected = protocol.confirmation_code(*fields[:3], int(fields[3]))
+                self.assertEqual(f"{self.code_for(fields):04d}", expected)
+
+    def test_confirmation_code_rejects_invalid_fields(self):
+        for index, value in ((0, "A" * 32), (1, "g" * 64), (2, ""), (3, "0")):
+            fields = list(FIELDS)
+            fields[index] = value
+            with self.subTest(field=index, value=value):
+                self.assertEqual(self.code_for(fields), -1)
 
     def test_invalid_fields_are_rejected(self):
         for index, value in (

@@ -4,7 +4,9 @@ This document states what the signer is meant to protect against, what it
 does not protect against today, and which roadmap item closes each gap.
 Since v0.3 the device generates its own key on first boot, and since v0.4
 every signature carries a monotonic device counter; see
-[key-management.md](key-management.md).
+[key-management.md](key-management.md). Since v0.11 only a person at the
+secure element's own display and encoder, after entering its PIN, can
+approve; see [trusted-ui.md](trusted-ui.md).
 
 ## What is being protected
 
@@ -16,7 +18,8 @@ that exact target, once, within a time window.
 Assets:
 
 1. **The signing key.** Whoever holds it can forge approvals.
-2. **The approval decision.** It must come from a physical button press.
+2. **The approval decision.** It must come from a person who knows the
+   device PIN, on the secure element's own display and encoder.
 3. **The binding.** An approval must not be reusable for another file,
    another target, after expiry, or a second time.
 
@@ -27,7 +30,10 @@ Assets:
      untrusted             partly trusted                         trusted
 ```
 
-- The **device** holds the key and decides when to sign.
+- The **device** holds the key and decides when to sign. Inside it, the
+  **secure element** (key, counter, PIN, display, encoder) is trusted;
+  the **signer MCU** (UART protocol, updates) only forwards requests and
+  is treated as possibly compromised (T6).
 - The **host** registers operations, verifies signatures, enforces expiry
   and single use. It is trusted for those checks but must not be able to
   sign on its own.
@@ -38,18 +44,19 @@ Assets:
 
 | # | Threat | Status today | Mitigation / plan |
 | --- | --- | --- | --- |
-| T1 | Attacker reads the private key | **Partly mitigated (v0.10).** The key is generated on the device from the hardware RNG and no command exports it. It lives only in the secure element, a separate MCU with a three-command interface ([secure-element.md](secure-element.md)); the signer MCU, which runs the large, exposed code (UART parser, display, updates), never holds it. In simulation the secure element is an ordinary STM32: its flash is readable over SWD unless read-out protection is set. | A hardened secure element part on revision B; RDP on both chips until then. |
+| T1 | Attacker reads the private key | **Partly mitigated (v0.10).** The key is generated on the device from the hardware RNG and no command exports it. It lives only in the secure element, a separate MCU with a three-command interface ([secure-element.md](secure-element.md)); the signer MCU, which runs the large, exposed code (UART parser, updates), never holds it. In simulation the secure element is an ordinary STM32: its flash is readable over SWD unless read-out protection is set. | A hardened secure element part on revision B; RDP on both chips until then. |
 | T2 | Host or CI forges an approval without the device | Mitigated while the key is secret (T1): the host only accepts signatures that verify against the enrolled public key, and refuses the public RFC 8032 test key. | — |
 | T2a | Wrong device enrolled (attacker answers `PUBKEY` during enrolment) | **Not mitigated.** Enrolment is trust on first use. | Compare the printed key ID in a trusted setting; device attestation is out of scope. |
 | T3 | Replay or reorder approvals | Mitigated on the host: each operation has a 128-bit random ID and is consumed atomically in SQLite; a second `accept` fails. Since v0.4 every signature also carries a device counter that is never reused, and the host refuses any approval whose counter is not newer than the last one accepted from that device. | — |
 | T4 | Reuse an approval for another file / target / later time | Mitigated: digest, target and expiry are all inside the signed message, and the host re-hashes the file before consuming. | — |
-| T5 | Compromised host sends the digest of a *malicious* file, and the user presses the button | **Reduced (v0.9).** A device with the I2C display shows the target, the first and last 16 hex digits of the digest and the start of the request ID before the request can be approved; the host prints the same lines from its own copy of the file ([protocol.md](protocol.md#approval-display)). If a fitted display cannot show the request, it is refused. Checked in Renode, by unit tests (firmware text = host text) and by the fuzzer. | The comparison relies on the person reading both. A compromised host can still show the user a matching fingerprint on its screen; the user must compare the digest with an independent source (for example the build system's own record). 32 of 64 digest digits are shown, not all. Without a display the device only warns (`WARN NO_DISPLAY`). |
-| T6 | Approval without a human (automated button press) | Not mitigated in simulation (the tests press the button). On hardware, requires physical access. Since v0.10 the button is read by the signer MCU, while the secure element signs: a compromised signer MCU could ask for signatures without a press (the counter is still enforced). | Physical button wired directly to the MCU; no software path can set PA0. |
+| T5 | Compromised host sends the digest of a *malicious* file, and the user approves it | **Reduced (v0.9, v0.11).** The secure element's own display shows the target, the first and last 16 hex digits of the digest and the start of the request ID; the host prints the same lines from its own copy of the file ([trusted-ui.md](trusted-ui.md#approval)). Without a working display nothing can be approved (`ERR DISPLAY_FAILURE`), and a display that fails during an approval ends it as rejected. Checked in Renode, by unit tests (firmware text = host text) and by fuzzing (`fuzz_ui`). | The comparison relies on the person reading both. A compromised host can still show the user a matching fingerprint on its screen; the user must compare the digest with an independent source (for example the build system's own record). 32 of 64 digest digits are shown, not all. The 4-digit confirmation code is not a binding: it can be matched by trying about 10 000 request variants. |
+| T6 | Approval without a human (a compromised signer MCU or host asks for signatures) | **Mitigated (v0.11).** The secure element has no command that signs. It signs only after a person, on its own display and encoder, chooses the code the host printed among four codes; the signer MCU cannot press, choose or see the PIN ([trusted-ui.md](trusted-ui.md)). In simulation the tests play the person through Renode. | On hardware, requires physical access to the encoder. |
+| T6a | Stolen or unattended device used by someone else | **Mitigated (v0.11).** A 6-digit PIN, entered on the secure element, unlocks it after every start. Its Argon2i hash and an attempt log are in the secure element's flash; each attempt is stored before the PIN is checked, and the 10th wrong PIN in a row erases the key. | No idle lock yet: an unlocked device stays unlocked until it is reset. A 6-digit PIN can be guessed from a read-out hash (T1, T12). |
 | T7 | Host database rolled back or edited | **Not mitigated.** Restoring an old database re-opens consumed approvals *and* restores the old counter high-water mark, so the device counter does not help here. It does make the rollback detectable: the next fresh approval jumps far past the restored mark. | Keep the high-water mark outside the approval database (for example on the deployment target, refusing any receipt older than the one it runs); protect and back up the database append-only. |
 | T7b | Device signs approvals the host never recorded (someone uses the device directly) | Detectable: such signatures consume counter values, so the host sees a gap between consecutive accepted counters. Not reported automatically yet. | Audit command that lists gaps. |
 | T7a | Key store corrupted or tampered with | Mitigated: the record is checked by re-deriving the public key; a bad record blocks signing and is never replaced silently. | — |
 | T8 | Host clock moved backwards | **Not mitigated.** Expiry is checked against the host clock; the device has no trusted time. | Out of scope for now; document and monitor. |
-| T9 | Malformed or oversized input crashes the firmware | Mitigated: strict canonical parsing, 255-character line limit, interrupt-driven ring buffer with overflow detection, tests for malformed input. A CPU fault is reported over UART and the watchdog resets the device. **Fuzzed (v0.8):** the command handling, the image check and the flash logs run under libFuzzer with ASan/UBSan in every CI run ([fuzzing.md](fuzzing.md)). | Fuzzing does not cover timing and interrupts on the real core. |
+| T9 | Malformed or oversized input crashes the firmware | Mitigated: strict canonical parsing, 255-character line limit, interrupt-driven ring buffer with overflow detection, tests for malformed input. A CPU fault is reported over UART and the watchdog resets the device. **Fuzzed (v0.8):** the command handling, the image check and the flash logs run under libFuzzer with ASan/UBSan in every CI run; since v0.10–v0.11 also the secure element, its PIN store and its user interface ([fuzzing.md](fuzzing.md)). | Fuzzing does not cover timing and interrupts on the real core. |
 | T10 | Malicious or outdated application firmware on the signer | **Mitigated (v0.6).** The bootloader starts only images signed with the firmware signing key ([secure-boot.md](secure-boot.md)) and refuses versions below the newest confirmed one; a new image that does not confirm itself is rolled back. Remaining: whoever can rewrite the bootloader itself (SWD, sectors 0–1) bypasses all of this. | Real hardware: write-protect sectors 0–1 and enable RDP. |
 | T10a | Firmware signing key stolen | **Reduced (v0.7).** Releases are signed with a release key held only as a GitHub environment secret, released to a job after a reviewer approves the `release` environment, plus an offline backup ([release.md](release.md)). The secret must match the committed public keys. Development builds still use a throwaway key from the build directory. | A hardware token or the signer device itself holding the release key; never flash a development-key bootloader on a real device. |
 | T11 | Supply chain of the build (CI actions, dependencies) | **Partly mitigated (v0.7).** Actions pinned by commit SHA, Dependabot, pinned Python dependencies, read-only `GITHUB_TOKEN` except in the gated release job. Every release file has a minisign signature and a Sigstore SLSA provenance attestation; the minisign binary is pinned by SHA-256. | Bit-for-bit reproducible builds; device-approved releases (roadmap 4). |
@@ -57,7 +64,8 @@ Assets:
 
 ## Assumptions
 
-- The person pressing the button is authorised to approve releases.
+- The person who knows the PIN is authorised to approve releases, and
+  compares the secure element's screen with the host's output.
 - The enrolled public key was read from the right device (see T2a).
 - The STM32 hardware RNG works as specified; its health flags and a
   continuous test are checked, but its entropy is not independently
@@ -68,5 +76,6 @@ Assets:
 
 - Exactly-once deployment. Single-use *acceptance* is guaranteed; whether
   the deployment that follows succeeds is the pipeline's job.
-- Multi-user authorisation, roles, or quorum approvals.
+- Multi-user authorisation, roles, or quorum approvals (planned: v0.12,
+  M-of-N approval).
 - Protection of the file after `accept` (deploy from an immutable copy).

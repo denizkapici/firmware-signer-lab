@@ -1,5 +1,5 @@
 *** Settings ***
-Documentation     Firmware behaviour on the simulated STM32F407 (UART4, PA0, PD12)
+Documentation     Firmware behaviour on the simulated STM32F407 (UART4, PD12)
 ...               with its secure element (a second simulated MCU on USART3).
 Resource          ${RENODEKEYWORDS}
 Resource          secure_element.resource
@@ -20,18 +20,13 @@ ${FIELDS_B}       ${ID_B} ${DIGEST_B} production 1800000001
 ${SIGNATURE}      [0-9a-f]{128}
 ${COUNT}          [1-9][0-9]*
 ${KEYSTORE}       0x0800C000
+${APPROVAL_WAIT}  120
 
 *** Keywords ***
 Prepare Signer
     Create Signer Machine
     Connect Secure Element
-    Start Signer    ^INFO DISPLAY SSD1306$
-
-Prepare Signer Without Display
-    Create Signer Machine
-    Connect Secure Element
-    Execute Command    sysbus.i2c1 Unregister sysbus.i2c1.oled
-    Start Signer    ^WARN NO_DISPLAY$
+    Start Signer
 
 Prepare Signer Without Secure Element
     Create Signer Machine
@@ -44,7 +39,6 @@ Create Signer Machine
     Reset Emulation
     Create Secure Element
     Execute Command    mach create "SignerLab"
-    Execute Command    include @${CURDIR}/../simulation/SSD1306.cs
     Execute Command    machine LoadPlatformDescription @${CURDIR}/../simulation/signer.repl
     # Emulate a factory-blank chip: sectors 2-8 read 0xFF.
     Execute Command    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-16k.bin 0x08008000
@@ -61,20 +55,18 @@ Create Signer Machine
     Execute Command    runMacro $reset
 
 Start Signer
-    [Arguments]    ${display_line}
     Create Terminal Tester    sysbus.uart4    timeout=3    machine=SignerLab    defaultPauseEmulation=true
     Start Emulation
     Wait For Line On Uart    ^BOOT SLOT A OK version=1$    treatAsRegex=true
     Wait For Line On Uart    ^INFO SECURE_ELEMENT$    treatAsRegex=true
     Wait For Line On Uart    ^INFO KEY_GENERATED$    treatAsRegex=true
     Wait For Line On Uart    ^INFO COUNTER 0$    treatAsRegex=true
-    Wait For Line On Uart    ${display_line}    treatAsRegex=true
     Wait For Line On Uart    ^Signer firmware started$    treatAsRegex=true
 
 Approve Request
     [Arguments]    ${fields}
-    Send Command And Expect    REQUEST3 ${fields}    PENDING3 ${fields}
-    Press Button After Debounce
+    Request Should Be Pending    ${fields}
+    Choose Code On Secure Element    ${fields}
     ${line}=    Wait For Line On Uart    ^APPROVED3 ${fields} ${COUNT} ${SIGNATURE}$    treatAsRegex=true
     ${counter}=    Evaluate    int($line.Line.split(" ")[5])
     RETURN    ${counter}
@@ -97,28 +89,14 @@ LED State Should Be
     ${state}=    Strip String    ${state}
     Should Be Equal As Strings    ${state}    ${expected}
 
-Display Should Show
-    [Arguments]    @{expected}
-    ${frame}=    Execute Command    sysbus.i2c1.oled Frame
-    ${result}=    Run Process    %{SIGNER_HOST_PYTHON=python3}    ${CURDIR}/oled.py
-    ...    expect    ${frame}    @{expected}
-    Should Be Equal As Integers    ${result.rc}    0    ${result.stdout}${result.stderr}
+Power Cycle Until Signer Started
+    Power Cycle
+    Wait For Line On Uart    ^Signer firmware started$    treatAsRegex=true
 
-Display Should Show Request
-    [Arguments]    ${request_id}    ${digest}    ${target}
-    ${frame}=    Execute Command    sysbus.i2c1.oled Frame
-    ${result}=    Run Process    %{SIGNER_HOST_PYTHON=python3}    ${CURDIR}/oled.py
-    ...    request    ${frame}    ${request_id}    ${digest}    ${target}
-    ...    env:PYTHONPATH=${CURDIR}/../host
-    Should Be Equal As Integers    ${result.rc}    0    ${result.stdout}${result.stderr}
-
-Press Button After Debounce
-    Execute Command    emulation RunFor "0.030"
-    Execute Command    sysbus.gpioPortA.approveButton Press
-
-Release Button
-    Execute Command    emulation RunFor "0.030"
-    Execute Command    sysbus.gpioPortA.approveButton Release
+Request Should Be Pending
+    [Arguments]    ${fields}
+    Unlock Secure Element
+    Send Command And Expect    REQUEST3 ${fields}    PENDING3 ${fields}
 
 Restart With Counter Log
     [Arguments]    ${image}    ${expected_counter}
@@ -138,7 +116,6 @@ Make Counter Log
     Should Be Equal As Integers    ${result.rc}    0    ${result.stderr}
     RETURN    ${image}
 
-
 *** Test Cases ***
 PING Should Return PONG
     Send Command And Expect    PING    PONG
@@ -148,6 +125,8 @@ STATUS Should Return READY
 
 Unknown Command Should Be Rejected
     Send Command And Expect    X    ERR UNKNOWN_COMMAND
+    # The approval button is gone: so is the command that read it.
+    Send Command And Expect    BUTTON    ERR UNKNOWN_COMMAND
     Send Command And Expect    PING    PONG
 
 Removed V1 And V2 Requests Should Be Rejected
@@ -162,13 +141,6 @@ LED Should Turn On And Off
     LED State Should Be    True
     Send Command And Expect    LED OFF    OK LED OFF
     LED State Should Be    False
-
-Button Should Report Press And Release
-    Send Command And Expect    BUTTON    BUTTON RELEASED
-    Execute Command    sysbus.gpioPortA.approveButton Press
-    Send Command And Expect    BUTTON    BUTTON PRESSED
-    Execute Command    sysbus.gpioPortA.approveButton Release
-    Send Command And Expect    BUTTON    BUTTON RELEASED
 
 255 Characters Should Be Accepted As A Complete Command
     ${command}=    Evaluate    "A" * 255
@@ -198,10 +170,10 @@ SysTick Should Count Milliseconds Without UART Input
     Log    Millisecond counter advanced by ${elapsed}
     Should Be True    95 <= ${elapsed} <= 105
 
-Request Should Be Approved By A Fresh Button Press
-    Send Command And Expect    REQUEST3 ${FIELDS_A}    PENDING3 ${FIELDS_A}
+Request Should Be Approved By Choosing The Host Code On The Secure Element
+    Request Should Be Pending    ${FIELDS_A}
     LED State Should Be    True
-    Press Button After Debounce
+    Choose Code On Secure Element    ${FIELDS_A}
     Wait For Line On Uart    ^APPROVED3 ${FIELDS_A} ${COUNT} ${SIGNATURE}$    treatAsRegex=true
     LED State Should Be    False
     Send Command And Expect    STATUS    READY
@@ -210,8 +182,8 @@ Approval Should Verify With The Device Public Key
     ${target}=    Evaluate    "x" * 32
     ${fields}=    Set Variable    ${ID_A} ${DIGEST_A} ${target} 9007199254740991
     ${public_key}=    Read Device Public Key
-    Send Command And Expect    REQUEST3 ${fields}    PENDING3 ${fields}
-    Press Button After Debounce
+    Request Should Be Pending    ${fields}
+    Choose Code On Secure Element    ${fields}
     ${line}=    Wait For Line On Uart    ^APPROVED3 ${fields} 1 ${SIGNATURE}$    treatAsRegex=true
     ${signature}=    Evaluate    $line.Line.split(" ")[-1]
     ${result}=    Run Process
@@ -251,27 +223,38 @@ Corrupted Key Record Should Block Signing And Not Be Replaced
     ${byte}=    On Secure Element    sysbus ReadByte 0x0800C010
     Should Be Equal As Integers    ${byte.strip()}    0x5A
 
-Held Button Should Require Release And Another Press
-    Execute Command    sysbus.gpioPortA.approveButton Press
-    Send Command And Expect    REQUEST3 ${FIELDS_A}    PENDING3 ${FIELDS_A}
-    Execute Command    emulation RunFor "0.050"
-    Send Command And Expect    STATUS    WAITING_APPROVAL
-    Execute Command    sysbus.gpioPortA.approveButton Release
-    Press Button After Debounce
-    Wait For Line On Uart    ^APPROVED3 ${FIELDS_A} ${COUNT} ${SIGNATURE}$    treatAsRegex=true
+Locked Secure Element Should Refuse Requests
+    # Prepare Signer leaves the secure element asking for a new PIN.
+    Send Command And Expect    REQUEST3 ${FIELDS_A}    ERR LOCKED
     LED State Should Be    False
+    Send Command And Expect    STATUS    READY
+    Secure Element Display Should Show    SET A PIN    ${EMPTY}    PIN: 0 _ _ _ _ _
+    ...    ${EMPTY}    ${EMPTY}    ${EMPTY}    TURN: CHANGE DIGIT    PRESS: NEXT DIGIT
 
-Short Button Pulse Should Not Approve
-    Send Command And Expect    REQUEST3 ${FIELDS_A}    PENDING3 ${FIELDS_A}
-    Press Button After Debounce
-    Execute Command    emulation RunFor "0.005"
-    Execute Command    sysbus.gpioPortA.approveButton Release
-    Execute Command    emulation RunFor "0.030"
-    Send Command And Expect    STATUS    WAITING_APPROVAL
-    Send Command And Expect    CANCEL    CANCELLED3 ${FIELDS_A}
+Wrong Code Should Reject The Request
+    Request Should Be Pending    ${FIELDS_A}
+    Choose Code On Secure Element    ${FIELDS_A}    correct=${False}
+    Wait For Line On Uart    ^REJECTED3 ${FIELDS_A}$    treatAsRegex=true
+    LED State Should Be    False
+    Secure Element Display Should Show    REJECTED    ${EMPTY}    WRONG CODE
+    Send Command And Expect    COUNTER    COUNTER 0
+    Secure Element Flash Word Should Be    0x08008000    0xFFFFFFFF
+
+Display Failure During An Approval Should Reject The Request
+    # Found by fuzz_ui: a marker the screen cannot show must not choose.
+    Request Should Be Pending    ${FIELDS_A}
+    # The display stops answering: removed, and the I2C controller reset
+    # (Renode keeps talking to the last device until then).
+    On Secure Element    sysbus.i2c1 Unregister sysbus.i2c1.oled
+    On Secure Element    sysbus.i2c1 Reset
+    Turn Encoder Clockwise
+    # Each I2C transfer to the missing display waits for its timeout.
+    Wait For Line On Uart    ^REJECTED3 ${FIELDS_A}$    treatAsRegex=true    timeout=20
+    LED State Should Be    False
+    Send Command And Expect    COUNTER    COUNTER 0
 
 Pending Request Should Reject Replacement And Allow Cancellation
-    Send Command And Expect    REQUEST3 ${FIELDS_A}    PENDING3 ${FIELDS_A}
+    Request Should Be Pending    ${FIELDS_A}
     Send Command And Expect    REQUEST3 ${FIELDS_B}    ERR BUSY
     Send Command And Expect    LED OFF    ERR BUSY
     LED State Should Be    True
@@ -281,21 +264,21 @@ Pending Request Should Reject Replacement And Allow Cancellation
     Send Command And Expect    CANCEL    ERR NO_PENDING_REQUEST
 
 Second Request Must Not Replace Pending Fields
-    Send Command And Expect    REQUEST3 ${FIELDS_A}    PENDING3 ${FIELDS_A}
+    Request Should Be Pending    ${FIELDS_A}
     Send Command And Expect    REQUEST3 ${FIELDS_B}    ERR BUSY
-    Press Button After Debounce
+    Choose Code On Secure Element    ${FIELDS_A}
     Wait For Line On Uart    ^APPROVED3 ${FIELDS_A} ${COUNT} ${SIGNATURE}$    treatAsRegex=true
 
 New Request After Cancellation Should Use New Fields
-    Send Command And Expect    REQUEST3 ${FIELDS_A}    PENDING3 ${FIELDS_A}
+    Request Should Be Pending    ${FIELDS_A}
     Send Command And Expect    CANCEL    CANCELLED3 ${FIELDS_A}
-    Send Command And Expect    REQUEST3 ${FIELDS_B}    PENDING3 ${FIELDS_B}
-    Press Button After Debounce
+    Request Should Be Pending    ${FIELDS_B}
+    Choose Code On Secure Element    ${FIELDS_B}
     Wait For Line On Uart    ^APPROVED3 ${FIELDS_B} ${COUNT} ${SIGNATURE}$    treatAsRegex=true
 
-Request Should Timeout Without UART Input
-    Send Command And Expect    REQUEST3 ${FIELDS_A}    PENDING3 ${FIELDS_A}
-    Wait For Line On Uart    ^TIMEOUT3 ${FIELDS_A}$    timeout=6    treatAsRegex=true
+Request Should Timeout Without A Choice
+    Request Should Be Pending    ${FIELDS_A}
+    Wait For Line On Uart    ^TIMEOUT3 ${FIELDS_A}$    timeout=${APPROVAL_WAIT}    treatAsRegex=true
     LED State Should Be    False
     Send Command And Expect    STATUS    READY
 
@@ -320,12 +303,11 @@ Request Length Limits Should Preserve Parser Recovery
     Send Command And Expect    ${command}    ERR COMMAND_TOO_LONG
     Send Command And Expect    PING    PONG
 
-Command Sent During Signing Should Not Be Lost
-    Send Command And Expect    REQUEST3 ${FIELDS_A}    PENDING3 ${FIELDS_A}
-    Press Button After Debounce
-    # The press is accepted after the 20 ms debounce; send PING just after
-    # that, so its bytes arrive while the signature is being computed.
-    Execute Command    emulation RunFor "0.022"
+Command Sent While The Outcome Arrives Should Not Be Lost
+    Request Should Be Pending    ${FIELDS_A}
+    Choose Code On Secure Element    ${FIELDS_A}
+    # The secure element signs and sends the outcome while the signer MCU
+    # also receives this command.
     Write Line To Uart    PING    waitForEcho=false
     Wait For Line On Uart    ^APPROVED3 ${FIELDS_A} ${COUNT} ${SIGNATURE}$    treatAsRegex=true
     Wait For Line On Uart    ^PONG$    treatAsRegex=true
@@ -348,14 +330,12 @@ Counter Should Increase Once Per Approval And Survive Reset
     Send Command And Expect    COUNTER    COUNTER 0
     ${first}=    Approve Request    ${FIELDS_A}
     Should Be Equal As Integers    ${first}    1
-    Release Button
     ${second}=    Approve Request    ${FIELDS_B}
     Should Be Equal As Integers    ${second}    2
     Send Command And Expect    COUNTER    COUNTER 2
     Power Cycle
     Wait For Line On Uart    ^INFO COUNTER 2$    treatAsRegex=true
     Wait For Line On Uart    ^Signer firmware started$    treatAsRegex=true
-    Release Button
     ${third}=    Approve Request    ${FIELDS_A}
     Should Be Equal As Integers    ${third}    3
     # Log entries: (1, ~1), (2, ~2), (3, ~3) at the start of sector 2.
@@ -364,10 +344,10 @@ Counter Should Increase Once Per Approval And Survive Reset
     Secure Element Flash Word Should Be    0x08008010    3
 
 Cancelled And Timed Out Requests Should Not Use The Counter
-    Send Command And Expect    REQUEST3 ${FIELDS_A}    PENDING3 ${FIELDS_A}
+    Request Should Be Pending    ${FIELDS_A}
     Send Command And Expect    CANCEL    CANCELLED3 ${FIELDS_A}
-    Send Command And Expect    REQUEST3 ${FIELDS_B}    PENDING3 ${FIELDS_B}
-    Wait For Line On Uart    ^TIMEOUT3 ${FIELDS_B}$    timeout=6    treatAsRegex=true
+    Request Should Be Pending    ${FIELDS_B}
+    Wait For Line On Uart    ^TIMEOUT3 ${FIELDS_B}$    timeout=${APPROVAL_WAIT}    treatAsRegex=true
     Send Command And Expect    COUNTER    COUNTER 0
     Secure Element Flash Word Should Be    0x08008000    0xFFFFFFFF
 
@@ -410,7 +390,7 @@ Firmware Update Commands Should Validate Their Input
     # No approvals while a transfer is open.
     Send Command And Expect    REQUEST3 ${FIELDS_A}    ERR BUSY
     Send Command And Expect    FWABORT    FWABORTED
-    Send Command And Expect    REQUEST3 ${FIELDS_A}    PENDING3 ${FIELDS_A}
+    Request Should Be Pending    ${FIELDS_A}
     Send Command And Expect    FWBEGIN 1024    ERR BUSY
     Send Command And Expect    REBOOT    ERR BUSY
     Send Command And Expect    CANCEL    CANCELLED3 ${FIELDS_A}
@@ -437,45 +417,113 @@ Reset During An Update Should Keep The Running Firmware
     Send Command And Expect    FWINFO    FWINFO slot=A version=1 min=1 pending=none
     Send Command And Expect    FWEND    ERR NO_TRANSFER
 
-Display Should Show Ready After Start
-    ${on}=    Execute Command    sysbus.i2c1.oled DisplayOn
+Secure Element Asks For A New PIN After Start
+    ${on}=    On Secure Element    sysbus.i2c1.oled DisplayOn
     Should Contain    ${on}    True
-    Display Should Show    SIGNER LAB    ${EMPTY}    READY
+    PIN Entry Should Show    SET A PIN    PIN: 0 _ _ _ _ _
 
-Pending Request Should Be Shown Before It Can Be Approved
-    Send Command And Expect    REQUEST3 ${FIELDS_B}    PENDING3 ${FIELDS_B}
-    Display Should Show Request    ${ID_B}    ${DIGEST_B}    production
-    Display Should Show    APPROVE?    TARGET:    PRODUCTION    ${EMPTY}    DIGEST FIRST/LAST:
-    ...    BBBB BBBB BBBB BBBB    BBBB BBBB BBBB BBBB    ID BBBBBBBB
-    Press Button After Debounce
+Encoder Changes And Accepts PIN Digits
+    Turn Encoder Clockwise    3
+    PIN Entry Should Show    SET A PIN    PIN: 3 _ _ _ _ _
+    Turn Encoder Counterclockwise
+    PIN Entry Should Show    SET A PIN    PIN: 2 _ _ _ _ _
+    Press Encoder
+    PIN Entry Should Show    SET A PIN    PIN: * 0 _ _ _ _
+    Turn Encoder Counterclockwise
+    PIN Entry Should Show    SET A PIN    PIN: * 9 _ _ _ _
+
+PIN Is Set Twice With The Encoder And Asked After A Power Cycle
+    Enter PIN On Secure Element    135790
+    PIN Entry Should Show    REPEAT THE PIN    PIN: 0 _ _ _ _ _
+    Enter PIN On Secure Element    135790
+    Secure Element Should Become Unlocked
+    Power Cycle Until Signer Started
+    PIN Entry Should Show    ENTER PIN    PIN: 0 _ _ _ _ _    tries=10 TRIES LEFT
+    Enter PIN On Secure Element    135790
+    Secure Element Should Become Unlocked
+
+Different PINs Are Not Set
+    Enter PIN On Secure Element    111111
+    Enter PIN On Secure Element    222222
+    PIN Entry Should Show    SET A PIN    PIN: 0 _ _ _ _ _    notice=PINS DIFFER
+    Secure Element Flash Word Should Be    0x08020000    0xFFFFFFFF
+
+Wrong PIN Is Counted Before A Power Cycle Can Undo It
+    Set PIN On Secure Element    246802
+    Power Cycle Until Signer Started
+    Enter PIN On Secure Element    000000
+    Wait Until Keyword Succeeds    100x    0s    Run Then Check PIN Entry
+    ...    ENTER PIN    PIN: 0 _ _ _ _ _    notice=WRONG PIN    tries=9 TRIES LEFT
+    Power Cycle Until Signer Started
+    PIN Entry Should Show    ENTER PIN    PIN: 0 _ _ _ _ _    tries=9 TRIES LEFT
+    Enter PIN On Secure Element    246802
+    Secure Element Should Become Unlocked
+    Power Cycle Until Signer Started
+    PIN Entry Should Show    ENTER PIN    PIN: 0 _ _ _ _ _    tries=10 TRIES LEFT
+
+Ten Wrong PINs Erase The Key
+    Set PIN On Secure Element    246802
+    ${key}=    On Secure Element    sysbus ReadDoubleWord 0x0800C010
+    Power Cycle Until Signer Started
+    FOR    ${attempt}    IN RANGE    1    10
+        ${left}=    Evaluate    10 - ${attempt}
+        ${tries}=    Set Variable If    ${left} == 1    1 TRY LEFT    ${left} TRIES LEFT
+        Enter PIN On Secure Element    000000
+        Wait Until Keyword Succeeds    100x    0s    Run Then Check PIN Entry
+        ...    ENTER PIN    PIN: 0 _ _ _ _ _    notice=WRONG PIN    tries=${tries}
+    END
+    Enter PIN On Secure Element    000000
+    # The secure element erases the key and the PIN and restarts: it
+    # generates a new key and asks for a new PIN.
+    Wait Until Keyword Succeeds    100x    0s    Run Then Check PIN Entry
+    ...    SET A PIN    PIN: 0 _ _ _ _ _
+    ${new_key}=    On Secure Element    sysbus ReadDoubleWord 0x0800C010
+    Should Not Be Equal    ${key.strip()}    ${new_key.strip()}
+    Secure Element Flash Word Should Be    0x08020000    0xFFFFFFFF
+
+Pending Request Should Be Shown On The Secure Element
+    Request Should Be Pending    ${FIELDS_B}
+    # Checks the request and the codes, then chooses the host's code.
+    Choose Code On Secure Element    ${FIELDS_B}
     Wait For Line On Uart    ^APPROVED3 ${FIELDS_B} 1 ${SIGNATURE}$    treatAsRegex=true
-    Display Should Show    APPROVED    ${EMPTY}    COUNTER 1
+    Secure Element Display Should Show    APPROVED    ${EMPTY}    COUNTER 1
 
-Long Target Should Wrap On The Display
+Long Target Should Wrap On The Secure Element Display
     ${target}=    Set Variable    abcdefghijklmnopqrstuvwxyz_01-23
     ${digest}=    Set Variable    0123456789abcdef00000000000000000000000000000000fedcba9876543210
     ${fields}=    Set Variable    ${ID_A} ${digest} ${target} 1800000000
-    Send Command And Expect    REQUEST3 ${fields}    PENDING3 ${fields}
-    Display Should Show Request    ${ID_A}    ${digest}    ${target}
-    Display Should Show    APPROVE?    TARGET:    ABCDEFGHIJKLMNOPQRSTU    VWXYZ_01-23
-    ...    DIGEST FIRST/LAST:    0123 4567 89AB CDEF    FEDC BA98 7654 3210    ID AAAAAAAA
+    Request Should Be Pending    ${fields}
+    @{lines}=    Secure Element Display Text
+    Should Be Equal    ${lines}[0]    APPROVE ID AAAAAAAA
+    Should Be Equal    ${lines}[2]    ABCDEFGHIJKLMNOPQRSTU
+    Should Be Equal    ${lines}[3]    VWXYZ_01-23
+    Should Be Equal    ${lines}[5]    0123 4567 89AB CDEF
+    Should Be Equal    ${lines}[6]    FEDC BA98 7654 3210
+    Send Command And Expect    CANCEL    CANCELLED3 ${fields}
 
 Cancelled And Timed Out Requests Should Be Shown
-    Send Command And Expect    REQUEST3 ${FIELDS_A}    PENDING3 ${FIELDS_A}
+    Request Should Be Pending    ${FIELDS_A}
     Send Command And Expect    CANCEL    CANCELLED3 ${FIELDS_A}
-    Display Should Show    CANCELLED
-    Send Command And Expect    REQUEST3 ${FIELDS_B}    PENDING3 ${FIELDS_B}
-    Wait For Line On Uart    ^TIMEOUT3 ${FIELDS_B}$    treatAsRegex=true    timeout=8
-    Display Should Show    TIMED OUT
+    Secure Element Display Should Show    CANCELLED
+    Request Should Be Pending    ${FIELDS_B}
+    Wait For Line On Uart    ^TIMEOUT3 ${FIELDS_B}$    treatAsRegex=true    timeout=${APPROVAL_WAIT}
+    Secure Element Display Should Show    TIMED OUT
 
-Rejected Request Should Not Change The Display
+Invalid Request Should Not Reach The Secure Element
     Send Command And Expect    REQUEST3 ${ID_A} ${DIGEST_A} BAD 1800000000    ERR INVALID_REQUEST
-    Display Should Show    SIGNER LAB    ${EMPTY}    READY
+    PIN Entry Should Show    SET A PIN    PIN: 0 _ _ _ _ _
 
-Device Without Display Should Warn And Still Approve
-    [Setup]    Prepare Signer Without Display
-    ${counter}=    Approve Request    ${FIELDS_A}
-    Should Be Equal As Integers    ${counter}    1
+Secure Element Without Display Should Refuse Requests
+    # Unlocked by entering the PIN blind, but it cannot show a request:
+    # nothing may be approved that the person cannot see (threat T5).
+    On Secure Element    sysbus.i2c1 Unregister sysbus.i2c1.oled
+    Power Cycle Until Signer Started
+    Enter PIN On Secure Element    ${TEST_PIN}
+    Enter PIN On Secure Element    ${TEST_PIN}
+    Execute Command    emulation RunFor "10"
+    Send Command And Expect    REQUEST3 ${FIELDS_A}    ERR DISPLAY_FAILURE
+    Send Command And Expect    STATUS    READY
+    LED State Should Be    False
 
 Signer Without Secure Element Should Refuse To Sign
     [Setup]    Prepare Signer Without Secure Element
@@ -495,8 +543,7 @@ Signer MCU Flash Should Never Hold Key Or Counter
 
 Secure Element Reset Should Not Reuse A Counter Value
     ${first}=    Approve Request    ${FIELDS_A}
-    Release Button
-    # Only the secure element restarts; the signer MCU keeps running.
+    # Only the secure element restarts (and asks for the PIN again); the signer MCU keeps running.
     Execute Command    pause
     On Secure Element    machine Reset
     Execute Command    emulation RunFor "0.200"
