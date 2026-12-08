@@ -51,11 +51,25 @@ int main(void)
     for (;;) {
         uint8_t byte;
 
+        enum ui_action action;
+
         /* Read before the UART, so the encoder is polled even when no
          * byte arrives. */
-        if (ui_event(encoder_poll(system_milliseconds)) == UI_RESTART) {
+        action = ui_event(encoder_poll(system_milliseconds));
+        if (action == UI_NONE) {
+            action = ui_poll(system_milliseconds);
+        }
+        if (action == UI_RESTART) {
             SCB_AIRCR = SCB_AIRCR_SYSRESET;
             for (;;) {
+            }
+        }
+        if (action != UI_NONE) {
+            /* The outcome of an approval, sent on its own. */
+            se_finish(action, reply, sizeof(reply));
+            if (reply[0] != '\0') {
+                uart_write(reply);
+                uart_write("\r\n");
             }
         }
 
@@ -78,7 +92,7 @@ int main(void)
         if (too_long || uart_take_overflow()) {
             uart_write("ERR TOO_LONG\r\n");
         } else if (length != 0u) {
-            se_handle(line, reply, sizeof(reply));
+            se_handle(line, reply, sizeof(reply), system_milliseconds);
             uart_write(reply);
             uart_write("\r\n");
         }

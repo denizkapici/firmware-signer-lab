@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "keystore.h"
+#include "ui.h"
 
 /*
  * Secure element command set (one text line each way, see
@@ -11,14 +12,27 @@
  *
  *   INFO
  *     -> SE <GENERATED|LOADED|CORRUPT|FAILED> <counter> <public key hex | ->
- *   SIGN <request_id> <digest> <target> <expires_at>
- *     -> SIG <counter> <signature hex>
- *        The counter is stored before the signature is made; the message
- *        is "SIGNER-LAB-V3 <fields> <counter>".
+ *   REQUEST <request_id> <digest> <target> <expires_at>
+ *     -> PENDING: the request and four codes are on the secure element's
+ *        display (ui.h); later, on its own, one of
+ *          SIG <counter> <signature hex>   the host's code was chosen; the
+ *                                          counter is stored before the
+ *                                          signature is made, the message
+ *                                          is "SIGNER-LAB-V3 <fields>
+ *                                          <counter>"
+ *          REJECTED                        another code was chosen
+ *          TIMEOUT                         nothing chosen in time
+ *          ERR <COUNTER_FAILURE|SIGNING_FAILED>
+ *   CANCEL
+ *     -> CANCELLED, or ERR NOT_PENDING (also when the outcome was already
+ *        sent: the signer MCU takes that one)
  *   anything else, or a failure
- *     -> ERR <INVALID_REQUEST|NO_KEY|COUNTER_FAILURE|SIGNING_FAILED|
+ *     -> ERR <INVALID_REQUEST|NO_KEY|LOCKED|BUSY|UI_FAILURE|NOT_PENDING|
  *             UNKNOWN_COMMAND|TOO_LONG>
  *
+ * There is no command to sign: only the person, on the secure element's
+ * own display and encoder, can approve (threat T6). LOCKED: the PIN has
+ * not been entered since the secure element started.
  * The key seed never leaves the secure element.
  */
 
@@ -29,6 +43,11 @@
 void se_protocol_init(enum keystore_state state, int generated);
 
 /* Handles one request line and writes the reply (without CRLF). */
-void se_handle(const char *line, char *reply, uint32_t reply_size);
+void se_handle(const char *line, char *reply, uint32_t reply_size, uint32_t now);
+
+/* After ui_event() or ui_poll() returned UI_APPROVED, UI_REJECTED or
+ * UI_TIMED_OUT: signs if approved, and writes the line to send (without
+ * CRLF), or an empty line if no request was pending. */
+void se_finish(enum ui_action action, char *reply, uint32_t reply_size);
 
 #endif

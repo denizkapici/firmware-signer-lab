@@ -3,14 +3,34 @@
 #include "counter.h"
 #include "keystore.h"
 #include "signer_crypto.h"
+#include "ui.h"
 
 static enum keystore_state key_state = KEYSTORE_FAILED;
 static int key_generated;
+
+/* The request waiting for the person's choice. */
+static struct {
+    char request_id[SIGNER_REQUEST_ID_LENGTH + 1u];
+    char digest[SIGNER_DIGEST_LENGTH + 1u];
+    char target[SIGNER_TARGET_MAX_LENGTH + 1u];
+    char expires_at[SIGNER_EXPIRY_MAX_LENGTH + 1u];
+} request;
+static int pending;
+
+static void wipe(void *data, uint32_t size)
+{
+    volatile uint8_t *bytes = data;
+    while (size-- != 0u) {
+        *bytes++ = 0u;
+    }
+}
 
 void se_protocol_init(enum keystore_state state, int generated)
 {
     key_state = state;
     key_generated = generated;
+    pending = 0;
+    wipe(&request, sizeof(request));
 }
 
 struct output {
@@ -110,10 +130,15 @@ static void info(struct output *out)
     }
 }
 
-static void sign(struct output *out, char *fields[])
+static void copy_text(char *output, const char *text)
 {
-    uint8_t signature[SIGNER_SIGNATURE_LENGTH];
-    uint32_t counter;
+    while ((*output++ = *text++) != '\0') {
+    }
+}
+
+static void request_approval(struct output *out, char *fields[], uint32_t now)
+{
+    int32_t code;
 
     if (!signer_validate_request(fields[1], fields[2], fields[3], fields[4])) {
         put(out, "ERR INVALID_REQUEST");
@@ -123,24 +148,105 @@ static void sign(struct output *out, char *fields[])
         put(out, "ERR NO_KEY");
         return;
     }
+    if (pending) {
+        put(out, "ERR BUSY");
+        return;
+    }
+    if (!ui_unlocked()) {
+        put(out, "ERR LOCKED");
+        return;
+    }
+    /* Validated above: the fields fit. */
+    copy_text(request.request_id, fields[1]);
+    copy_text(request.digest, fields[2]);
+    copy_text(request.target, fields[3]);
+    copy_text(request.expires_at, fields[4]);
+    code = signer_confirmation_code(request.request_id, request.digest,
+                                    request.target, request.expires_at);
+    if (code < 0 ||
+        !ui_approval_start(request.request_id, request.digest, request.target,
+                           (uint32_t)code, now)) {
+        wipe(&request, sizeof(request));
+        put(out, "ERR UI_FAILURE");
+        return;
+    }
+    pending = 1;
+    put(out, "PENDING");
+}
+
+static void cancel(struct output *out)
+{
+    if (!pending || !ui_approval_cancel()) {
+        put(out, "ERR NOT_PENDING");
+        return;
+    }
+    pending = 0;
+    wipe(&request, sizeof(request));
+    put(out, "CANCELLED");
+}
+
+/* The person chose the host's code. */
+static void sign(struct output *out)
+{
+    uint8_t signature[SIGNER_SIGNATURE_LENGTH];
+    char detail[20] = "COUNTER ";
+    struct output shown = { detail, sizeof(detail), 8u };
+    uint32_t counter;
+
     /* The counter is stored before signing: a reset can skip a value but
      * never makes the device sign two messages with the same one. */
     if (!counter_next(&counter)) {
         put(out, "ERR COUNTER_FAILURE");
+        ui_show_result("NOT SIGNED", "COUNTER_FAILURE");
         return;
     }
-    if (!signer_sign_approval(signature, keystore_seed(), fields[1], fields[2],
-                              fields[3], fields[4], counter)) {
+    if (!signer_sign_approval(signature, keystore_seed(), request.request_id,
+                              request.digest, request.target, request.expires_at,
+                              counter)) {
         put(out, "ERR SIGNING_FAILED");
+        ui_show_result("NOT SIGNED", "SIGNING_FAILED");
         return;
     }
     put(out, "SIG ");
     put_u32(out, counter);
     put(out, " ");
     put_hex(out, signature, SIGNER_SIGNATURE_LENGTH);
+    wipe(signature, sizeof(signature));
+    put_u32(&shown, counter);
+    ui_show_result("APPROVED", detail);
 }
 
-void se_handle(const char *line, char *reply, uint32_t reply_size)
+void se_finish(enum ui_action action, char *reply, uint32_t reply_size)
+{
+    struct output out = { reply, reply_size, 0u };
+
+    if (reply_size == 0u) {
+        return;
+    }
+    reply[0] = '\0';
+    if (!pending) {
+        return;
+    }
+    switch (action) {
+    case UI_APPROVED:
+        sign(&out);
+        break;
+    case UI_REJECTED:
+        put(&out, "REJECTED");
+        break;
+    case UI_TIMED_OUT:
+        put(&out, "TIMEOUT");
+        break;
+    case UI_NONE:
+    case UI_RESTART:
+    default:
+        return;
+    }
+    pending = 0;
+    wipe(&request, sizeof(request));
+}
+
+void se_handle(const char *line, char *reply, uint32_t reply_size, uint32_t now)
 {
     struct output out = { reply, reply_size, 0u };
     char copy[SE_LINE_MAX + 1u];
@@ -165,12 +271,14 @@ void se_handle(const char *line, char *reply, uint32_t reply_size)
     count = split(copy, fields, 6u);
     if (count == 1u && text_equal(fields[0], "INFO")) {
         info(&out);
-    } else if (count >= 1u && text_equal(fields[0], "SIGN")) {
+    } else if (count >= 1u && text_equal(fields[0], "REQUEST")) {
         if (count == 5u) {
-            sign(&out, fields);
+            request_approval(&out, fields, now);
         } else {
             put(&out, "ERR INVALID_REQUEST");
         }
+    } else if (count == 1u && text_equal(fields[0], "CANCEL")) {
+        cancel(&out);
     } else {
         put(&out, "ERR UNKNOWN_COMMAND");
     }
