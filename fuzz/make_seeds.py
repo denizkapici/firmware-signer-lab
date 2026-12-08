@@ -3,7 +3,8 @@
     python3 fuzz/make_seeds.py OUTPUT_DIR
 
 Seeds are valid conversations the fuzzer can mutate: a full approval with
-a button press, a cancel, a timeout, a complete signed firmware update
+the person choosing the code on the secure element, a wrong code, a
+cancel, a timeout, a complete signed firmware update
 (signed with the fuzz image key), and so on. Run with PYTHONPATH=host.
 """
 
@@ -16,7 +17,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from signer_lab import firmware_image
 
 # Special bytes understood by fuzz_protocol.c.
-OVERFLOW, WAIT_25MS, BUTTON, WAIT_6S = b"\xfc", b"\xfd", b"\xfe", b"\xff"
+OVERFLOW, WAIT_25MS, CHOOSE, WAIT_31S = b"\xfc", b"\xfd", b"\xfe", b"\xff"
+WRONG_CODE = b"\xf9"      # the person chooses another code
+LOCK = b"\xf8"            # the secure element locks or unlocks
 DISPLAY_FAILS = b"\xfb"   # toggles display failure
 LINK_DOWN = b"\xfa"       # toggles the secure element link
 
@@ -47,17 +50,20 @@ def update(image):
 
 
 def protocol_seeds():
-    press = WAIT_25MS + BUTTON + WAIT_25MS + WAIT_25MS
+    press = WAIT_25MS + CHOOSE + WAIT_25MS
     image = small_image(SLOT_B, 2)
     return {
         "commands": b"".join(line(c) for c in (
             "PING", "STATUS", "PUBKEY", "COUNTER", "BUTTON", "LED ON", "LED OFF",
             "FWINFO", "CANCEL", "FWEND", "FWABORT", "NOPE")),
         "approve": REQUEST + press,
-        "approve-twice": REQUEST + press + BUTTON + REQUEST + WAIT_25MS + press,
+        "approve-twice": REQUEST + press + REQUEST + WAIT_25MS + press,
+        "wrong-code": REQUEST + WRONG_CODE + REQUEST + press,
+        "locked": LOCK + REQUEST + LOCK + REQUEST + press,
         "cancel": REQUEST + line("STATUS") + line("CANCEL") + line("STATUS"),
-        "timeout": REQUEST + WAIT_6S,
-        "held-button": BUTTON + REQUEST + WAIT_25MS + BUTTON + WAIT_25MS + BUTTON + WAIT_25MS,
+        "timeout": REQUEST + WAIT_31S + REQUEST + press,
+        "link-lost-while-pending": (REQUEST + LINK_DOWN + press + WAIT_31S + WAIT_31S
+                                    + LINK_DOWN + REQUEST + press),
         "busy": REQUEST + REQUEST + line("FWBEGIN 1024") + line("REBOOT"),
         "update": update(image) + line("FWINFO"),
         "link-down": LINK_DOWN + REQUEST + press + LINK_DOWN + REQUEST + press,
@@ -117,19 +123,25 @@ def flash_log_seeds():
 
 def secure_element_seeds():
     fields = f"{REQUEST_ID} {DIGEST} production 1999999999"
+    # Lines starting with '!' are the person at the secure element.
     server = b"\x00" + "\n".join([
-        "INFO", f"SIGN {fields}", f"SIGN {fields}", "SIGN x y z 1", "SIGN",
-        f"SIGN {fields} extra", "BOGUS", "INFO extra", "", "S" * 250,
+        "INFO", f"REQUEST {fields}", "!OK", f"REQUEST {fields}", f"REQUEST {fields}",
+        "!WRONG", f"REQUEST {fields}", "CANCEL", "CANCEL", f"REQUEST {fields}", "!WAIT",
+        "!LOCK", f"REQUEST {fields}", "!LOCK", f"SIGN {fields}", "REQUEST x y z 1",
+        "REQUEST", f"REQUEST {fields} extra", "!OK", "BOGUS", "INFO extra", "", "S" * 250,
     ]).encode()
     key, sig = "ab" * 32, "cd" * 64
     client = b"\x01" + "\n".join([
-        f"SE LOADED 5 {key}", f"SIG 6 {sig}", "SIG 5 " + sig, "ERR NO_KEY",
-        "ERR COUNTER_FAILURE", f"SIG 4294967295 {sig}", f"SIG 07 {sig}", "SIG 8 abc",
+        f"SE LOADED 5 {key}", "PENDING", f"SIG 6 {sig}", "PENDING", "SIG 5 " + sig,
+        "PENDING", "REJECTED", "PENDING", "TIMEOUT", "ERR LOCKED", "ERR BUSY",
+        "PENDING", "ERR COUNTER_FAILURE", "PENDING", f"SIG 4294967295 {sig}",
+        "PENDING", f"SIG 07 {sig}", "PENDING", "SIG 8 abc", "PENDING", "noise",
+        "ERR NOT_PENDING", "PENDING", "CANCELLED",
     ]).encode()
     client_states = [
         b"\x01" + text.encode() for text in (
-            f"SE GENERATED 0 {key}\nSIG 1 {sig}",
-            "SE CORRUPT 3 -\nSIG 4 " + sig,
+            f"SE GENERATED 0 {key}\nPENDING\nSIG 1 {sig}",
+            "SE CORRUPT 3 -\nPENDING\nSIG 4 " + sig,
             "SE FAILED 0 -",
             f"SE LOADED 01 {key}",
             f"SE LOADED 1 {key[:-1]}",

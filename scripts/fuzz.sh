@@ -49,10 +49,10 @@ sources_for() {
             echo fuzz/wrap_protocol.c fuzz/wrap_approval.c fuzz/wrap_update.c \
                 fuzz/wrap_bootstate.c fuzz/wrap_counter.c fuzz/wrap_keystore.c \
                 firmware/signer_crypto.c firmware/display.c \
-                firmware/secure_element.c firmware/se/se_protocol.c ;;
+                firmware/secure_element.c firmware/se/se_protocol.c fuzz/ui_stub.c ;;
         fuzz_secure_element)
             echo fuzz/wrap_counter.c fuzz/wrap_keystore.c firmware/signer_crypto.c \
-                firmware/secure_element.c firmware/se/se_protocol.c ;;
+                firmware/secure_element.c firmware/se/se_protocol.c fuzz/ui_stub.c ;;
         fuzz_image)
             echo ;;
         fuzz_pin_store)

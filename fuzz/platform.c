@@ -295,18 +295,77 @@ int display_hardware_show(const display_text text)
 
 fuzz_se_link_fn fuzz_se_link;
 
+#define LINK_QUEUE 32u
+static char link_queue[LINK_QUEUE][256];
+static uint32_t link_first;
+static uint32_t link_count;
+
+void fuzz_se_link_clear(void)
+{
+    link_first = 0u;
+    link_count = 0u;
+}
+
+void fuzz_se_link_push(const char *line)
+{
+    if (link_count == LINK_QUEUE) {
+        return;                         /* lost, as on a full buffer */
+    }
+    snprintf(link_queue[(link_first + link_count) % LINK_QUEUE], 256, "%s", line);
+    ++link_count;
+}
+
 void se_link_init(void)
 {
+    fuzz_se_link_clear();
+}
+
+void se_link_send(const char *line)
+{
+    if (fuzz_se_link != NULL) {
+        fuzz_se_link(line);
+    }
+}
+
+int se_link_receive(char *line, uint32_t size)
+{
+    while (link_count != 0u) {
+        const char *next = link_queue[link_first];
+        size_t length = strlen(next);
+
+        link_first = (link_first + 1u) % LINK_QUEUE;
+        --link_count;
+        if (length != 0u && length < size) {
+            memcpy(line, next, length + 1u);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int se_link_wait(char *line, uint32_t size, uint32_t timeout_ms)
+{
+    (void)timeout_ms;
+    return se_link_receive(line, size);
 }
 
 int se_link_exchange(const char *request, char *reply, uint32_t reply_size,
                      uint32_t timeout_ms)
 {
     (void)timeout_ms;
-    if (fuzz_se_link == NULL || reply_size == 0u) {
+    if (reply_size < 5u) {
         return 0;
     }
-    return fuzz_se_link(request, reply, reply_size);
+    fuzz_se_link_clear();
+    se_link_send(request);
+    while (se_link_receive(reply, reply_size)) {
+        if (strncmp(reply, "SE ", 3) == 0 || strncmp(reply, "ERR ", 4) == 0 ||
+            strncmp(reply, "PENDING", 7) == 0 || strncmp(reply, "CANCELLED", 9) == 0) {
+            return 1;
+        }
+    }
+    reply[0] = '\0';
+    return 0;
 }
 
 /* --- reset ---------------------------------------------------------------- */

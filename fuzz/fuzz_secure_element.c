@@ -6,18 +6,27 @@
  *
  *   even  the secure element (se_protocol.c with keystore.c, counter.c,
  *         signer_crypto.c on simulated flash) handles each line as a
- *         request from the signer MCU. Checks: every reply is one printable
- *         line starting with "SE ", "SIG " or "ERR "; every SIG carries a
+ *         request from the signer MCU, except lines that the person at its
+ *         display and encoder (fuzz/ui_stub.c) acts on:
+ *           !OK      chooses the code shown       !WRONG  chooses another
+ *           !WAIT    lets the approval time out   !LOCK   locks or unlocks
+ *         Checks: every line is printable and starts with "SE ",
+ *         "PENDING", "CANCELLED", "SIG ", "REJECTED", "TIMEOUT" or "ERR ";
+ *         PENDING only when unlocked, with the request and its confirmation
+ *         code shown; a SIG only after !OK for a pending request, with a
  *         valid signature by the stored key over exactly the requested
- *         fields and a counter larger than any before, already in flash
- *         (a reset now must not let it be used again).
+ *         fields and a counter larger than any before, already in flash (a
+ *         reset now must not let it be used again). There is no command
+ *         that signs.
  *
  *   odd   the signer MCU's client (secure_element.c) talks to a hostile
- *         secure element whose replies are the input lines, in order:
- *         first the INFO reply, then one reply per SIGN request. Checks:
- *         se_sign() succeeds only with a signature that verifies under the
- *         public key the client reported, and with a counter larger than
- *         the last one; nothing is read past its buffers.
+ *         secure element whose lines are the input lines, in order: the
+ *         INFO reply, then for each request one reply, then lines while
+ *         it waits for the outcome (and one reply to CANCEL). Checks: an
+ *         approval counts only with a signature that verifies under the
+ *         public key the client reported over exactly the requested
+ *         fields, and with a counter larger than the last one; nothing is
+ *         read past its buffers.
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -32,7 +41,9 @@
 #include "platform.h"
 #include "se_protocol.h"
 #include "secure_element.h"
+#include "signer_crypto.h"
 #include "uart.h"
+#include "ui.h"
 
 #define MAX_LINE 300u
 
@@ -91,6 +102,7 @@ static void boot_secure_element(void)
     enum keystore_state state = keystore_init();
     (void)counter_init();
     se_protocol_init(state, generated);
+    fuzz_reset_ui();
     fuzz_output_clear();
 }
 
@@ -122,18 +134,13 @@ static int hex_byte(const char *text, uint8_t *out)
 
 /* --- the secure element ---------------------------------------------- */
 
-static void check_sig(const char *request, const char *reply, uint32_t *highest)
+static void check_sig(const char *fields, const char *reply, uint32_t *highest)
 {
-    char fields[MAX_LINE + 1u];
     char message[MAX_LINE + 40u];
     uint8_t signature[64];
     unsigned long counter;
     char *end;
     const char *hex;
-
-    /* Only a well-formed SIGN request can be signed. */
-    FUZZ_CHECK(strncmp(request, "SIGN ", 5) == 0, "signed a non-SIGN request: %s", request);
-    snprintf(fields, sizeof(fields), "%s", request + 5);
 
     counter = strtoul(reply + 4, &end, 10);
     FUZZ_CHECK(*end == ' ' && counter > *highest && counter <= COUNTER_MAX,
@@ -147,7 +154,7 @@ static void check_sig(const char *request, const char *reply, uint32_t *highest)
     int length = snprintf(message, sizeof(message), "SIGNER-LAB-V3 %s %lu", fields, counter);
     FUZZ_CHECK(crypto_ed25519_check(signature, keystore_public_key(),
                                     (const uint8_t *)message, (size_t)length) == 0,
-               "signature does not verify for: %s", request);
+               "signature does not verify for: %s", fields);
 
     /* The value is in flash before the signature leaves the chip. */
     fuzz_reset_counter();
@@ -156,25 +163,90 @@ static void check_sig(const char *request, const char *reply, uint32_t *highest)
     *highest = (uint32_t)counter;
 }
 
+static void check_reply(const char *reply, size_t size)
+{
+    static const char *const known[] = {
+        "SE ", "PENDING", "CANCELLED", "SIG ", "REJECTED", "TIMEOUT", "ERR ",
+    };
+    size_t length = strnlen(reply, size);
+    int found = 0;
+
+    FUZZ_CHECK(length < size, "reply not terminated");
+    for (size_t i = 0u; i < length; ++i) {
+        FUZZ_CHECK(reply[i] >= 32 && reply[i] <= 126, "non-printable reply byte");
+    }
+    for (size_t i = 0u; i < sizeof(known) / sizeof(known[0]); ++i) {
+        found |= strncmp(reply, known[i], strlen(known[i])) == 0;
+    }
+    FUZZ_CHECK(found, "unexpected reply: %s", reply);
+}
+
 static void run_secure_element(struct lines *input)
 {
     char line[MAX_LINE + 1u];
     char reply[SE_REPLY_MAX + 1u];
+    char pending[MAX_LINE + 1u] = "";   /* fields of the PENDING request */
     uint32_t highest = counter_value();
+    uint32_t now = 1000u;
 
     while (next_line(input, line)) {
+        int action = UI_NONE;
+        int chose_shown = 0;
+
         memset(reply, 0x55, sizeof(reply));
-        se_handle(line, reply, sizeof(reply));
-        size_t length = strnlen(reply, sizeof(reply));
-        FUZZ_CHECK(length < sizeof(reply), "reply not terminated");
-        for (size_t i = 0u; i < length; ++i) {
-            FUZZ_CHECK(reply[i] >= 32 && reply[i] <= 126, "non-printable reply byte");
+        now += 1u;
+        if (strcmp(line, "!OK") == 0) {
+            action = fuzz_ui_choose(1);
+            chose_shown = action == UI_APPROVED;
+        } else if (strcmp(line, "!WRONG") == 0) {
+            action = fuzz_ui_choose(0);
+        } else if (strcmp(line, "!WAIT") == 0) {
+            now += UI_APPROVAL_TIMEOUT_MS;
+            action = ui_poll(now);
+        } else if (strcmp(line, "!LOCK") == 0) {
+            fuzz_ui_locked = !fuzz_ui_locked;
+            continue;
+        } else {
+            se_handle(line, reply, sizeof(reply), now);
+            check_reply(reply, sizeof(reply));
+            FUZZ_CHECK(strncmp(reply, "SIG ", 4) != 0, "signed on request: %s", line);
+            if (strcmp(reply, "PENDING") == 0) {
+                char id[33], digest[65], target[33], expires[17];
+                FUZZ_CHECK(strncmp(line, "REQUEST ", 8) == 0 &&
+                           sscanf(line + 8, "%32s %64s %32s %16s", id, digest, target,
+                                  expires) == 4,
+                           "PENDING for: %s", line);
+                FUZZ_CHECK(fuzz_ui_approving() && !fuzz_ui_locked &&
+                           strcmp(fuzz_ui_shown[0], id) == 0 &&
+                           strcmp(fuzz_ui_shown[1], digest) == 0 &&
+                           strcmp(fuzz_ui_shown[2], target) == 0 &&
+                           (int32_t)fuzz_ui_code ==
+                               signer_confirmation_code(id, digest, target, expires),
+                           "PENDING but not shown with its code: %s", line);
+                snprintf(pending, sizeof(pending), "%s", line + 8);
+            } else if (strcmp(reply, "CANCELLED") == 0) {
+                pending[0] = '\0';
+            }
+            goto written;
         }
-        FUZZ_CHECK(strncmp(reply, "SE ", 3) == 0 || strncmp(reply, "SIG ", 4) == 0 ||
-                   strncmp(reply, "ERR ", 4) == 0, "unexpected reply: %s", reply);
+
+        /* The outcome, sent on its own. */
+        if (action == UI_NONE) {
+            continue;
+        }
+        se_finish((enum ui_action)action, reply, sizeof(reply));
+        if (reply[0] == '\0') {
+            continue;
+        }
+        check_reply(reply, sizeof(reply));
         if (strncmp(reply, "SIG ", 4) == 0) {
-            check_sig(line, reply, &highest);
+            FUZZ_CHECK(chose_shown && pending[0] != '\0',
+                       "SIG without the person choosing the code shown");
+            check_sig(pending, reply, &highest);
         }
+        pending[0] = '\0';
+
+    written:;
         size_t out;
         (void)fuzz_output(&out);
         FUZZ_CHECK(out == 0u, "secure element wrote outside its replies");
@@ -185,17 +257,27 @@ static void run_secure_element(struct lines *input)
 
 static struct lines *hostile;
 
-static int hostile_link(const char *request, char *reply, uint32_t reply_size)
+/* Every line the client sends is answered with the next input line. */
+static void hostile_link(const char *line)
 {
-    char line[MAX_LINE + 1u];
+    char reply[MAX_LINE + 1u];
 
-    (void)request;
-    if (!next_line(hostile, line)) {
-        return 0;
+    (void)line;
+    if (next_line(hostile, reply)) {
+        fuzz_se_link_push(reply);
     }
-    /* se_link_exchange() never returns a line longer than its buffer. */
-    snprintf(reply, reply_size, "%s", line);
-    return 1;
+}
+
+static void check_approval(uint32_t counter, const uint8_t signature[64], uint32_t last)
+{
+    char message[200];
+    int length = snprintf(message, sizeof(message), "SIGNER-LAB-V3 %s %s %s %s %u",
+                          ID, DIGEST, TARGET, EXPIRES, counter);
+    FUZZ_CHECK(se_ready(), "approved without a key");
+    FUZZ_CHECK(counter > last, "counter %u not above %u", counter, last);
+    FUZZ_CHECK(crypto_ed25519_check(signature, se_public_key(),
+                                    (const uint8_t *)message, (size_t)length) == 0,
+               "accepted a signature that does not verify");
 }
 
 static void run_client(struct lines *input)
@@ -211,20 +293,33 @@ static void run_client(struct lines *input)
 
     for (int i = 0; i < 64 && input->size != 0u; ++i) {
         uint32_t counter = 0u;
-        const char *error = se_sign(ID, DIGEST, TARGET, EXPIRES, &counter, signature);
-        if (error != 0) {
-            FUZZ_CHECK(se_counter() == last, "failed signing changed the counter");
+        const char *error = 0;
+        enum se_outcome outcome = SE_WAITING;
+
+        fuzz_se_link_clear();
+        if (se_request(ID, DIGEST, TARGET, EXPIRES) != 0) {
+            FUZZ_CHECK(se_counter() == last, "failed request changed the counter");
             continue;
         }
-        char message[200];
-        int length = snprintf(message, sizeof(message), "SIGNER-LAB-V3 %s %s %s %s %u",
-                              ID, DIGEST, TARGET, EXPIRES, counter);
-        FUZZ_CHECK(se_ready(), "signed without a key");
-        FUZZ_CHECK(counter > last, "counter %u not above %u", counter, last);
-        FUZZ_CHECK(crypto_ed25519_check(signature, se_public_key(),
-                                        (const uint8_t *)message, (size_t)length) == 0,
-                   "accepted a signature that does not verify");
-        last = counter;
+        /* Lines while waiting: one per poll, at most 8, then cancel. */
+        for (int poll = 0; poll < 8 && outcome == SE_WAITING; ++poll) {
+            char line[MAX_LINE + 1u];
+            if (!next_line(input, line)) {
+                break;
+            }
+            fuzz_se_link_push(line);
+            outcome = se_poll(&counter, signature, &error);
+        }
+        if (outcome == SE_WAITING) {
+            outcome = se_cancel(&counter, signature, &error);
+        }
+        if (outcome == SE_APPROVED) {
+            check_approval(counter, signature, last);
+            last = counter;
+        } else {
+            FUZZ_CHECK(se_counter() == last, "outcome %d changed the counter", (int)outcome);
+            FUZZ_CHECK(outcome != SE_FAILED || error != 0, "failure without a code");
+        }
     }
     fuzz_se_link = NULL;
 }

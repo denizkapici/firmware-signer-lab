@@ -99,9 +99,28 @@ extern char fuzz_display_shown[8][22]; /* output: last frame */
 
 /* --- secure element link ------------------------------------------------- */
 
-/* se_link_exchange() (firmware/se_link.h) calls this. NULL: no answer. */
-typedef int (*fuzz_se_link_fn)(const char *request, char *reply, uint32_t reply_size);
+/* The signer MCU's side of the link (firmware/se_link.h). Every line it
+ * sends goes to fuzz_se_link (NULL: nobody listens), which answers by
+ * queueing lines with fuzz_se_link_push(); se_link_receive() and
+ * se_link_wait() take them in order, se_link_exchange() first drops the
+ * queue. A line too long for the reader's buffer is dropped, as on the
+ * device. */
+typedef void (*fuzz_se_link_fn)(const char *line);
 extern fuzz_se_link_fn fuzz_se_link;
+void fuzz_se_link_push(const char *line);
+void fuzz_se_link_clear(void);
+
+/* --- secure element user interface (fuzz/ui_stub.c) ---------------------- */
+
+extern int fuzz_ui_locked;          /* input: the PIN has not been entered */
+extern int fuzz_ui_fail;            /* input: ui_approval_start() fails */
+extern uint32_t fuzz_ui_code;       /* output: code shown with the request */
+extern char fuzz_ui_shown[3][65];   /* output: request ID, digest, target shown */
+void fuzz_reset_ui(void);
+int fuzz_ui_approving(void);
+/* The person chooses the code shown (correct) or another one: UI_APPROVED
+ * or UI_REJECTED, or UI_NONE if nothing is shown. */
+int fuzz_ui_choose(int correct);
 
 /* --- signed images ------------------------------------------------------- */
 
