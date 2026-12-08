@@ -24,12 +24,31 @@ const uint8_t *se_public_key(void);
 /* Last counter value the secure element reported. */
 uint32_t se_counter(void);
 
-/* Asks the secure element to sign the (validated) request. On success
- * returns 0 and stores the counter and the signature, after checking the
- * signature against the secure element's public key. Otherwise returns
- * the error code for "ERR <code>": NO_KEY, COUNTER_FAILURE,
- * SIGNING_FAILED or SECURE_ELEMENT_FAILURE. */
-const char *se_sign(const char *request_id, const char *digest, const char *target,
-                    const char *expires_at, uint32_t *counter, uint8_t signature[64]);
+/* Asks the secure element to show the (validated) request for approval
+ * on its own display. Returns 0 if it is now pending there; otherwise the
+ * error code for "ERR <code>": NO_KEY, LOCKED (the PIN has not been
+ * entered), BUSY or SECURE_ELEMENT_FAILURE. */
+const char *se_request(const char *request_id, const char *digest, const char *target,
+                       const char *expires_at);
+
+enum se_outcome {
+    SE_WAITING = 0,     /* nothing yet */
+    SE_APPROVED,        /* *counter and signature are set and checked */
+    SE_REJECTED,        /* the person chose another code */
+    SE_TIMED_OUT,       /* the person chose nothing in time */
+    SE_CANCELLED,       /* se_cancel() only */
+    SE_FAILED           /* *error is COUNTER_FAILURE, SIGNING_FAILED or
+                         * SECURE_ELEMENT_FAILURE */
+};
+
+/* Non-blocking: SE_WAITING until the secure element sends the outcome of
+ * the pending request. An approval counts only with a counter larger than
+ * any before and a signature that verifies under the secure element's
+ * public key over exactly the requested fields. */
+enum se_outcome se_poll(uint32_t *counter, uint8_t signature[64], const char **error);
+
+/* Cancels the pending request: SE_CANCELLED, or the outcome the secure
+ * element had already sent (as se_poll()). */
+enum se_outcome se_cancel(uint32_t *counter, uint8_t signature[64], const char **error);
 
 #endif

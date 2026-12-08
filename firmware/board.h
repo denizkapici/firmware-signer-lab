@@ -193,10 +193,12 @@
 #define SCB_MMFAR    REG32(0xE000ED34u)
 #define SCB_BFAR     REG32(0xE000ED38u)
 
+#define USART3_IRQn 39u
 #define UART4_IRQn 52u
 
 /* Handlers referenced from the vector table in startup.s. */
 void SysTick_Handler(void);
+void USART3_IRQHandler(void);
 void UART4_IRQHandler(void);
 void fault_report(const uint32_t *frame) __attribute__((noreturn));
 

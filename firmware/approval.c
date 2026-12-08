@@ -16,10 +16,7 @@ struct pending_request {
 
 static struct pending_request request;
 static int pending;
-static int armed;
-static int last_raw;
 static uint32_t started_at;
-static uint32_t raw_since;
 
 static void wipe(void *data, uint32_t size)
 {
@@ -71,7 +68,6 @@ static void write_fields(void)
 static void finish(const char *status, const char *shown)
 {
     pending = 0;
-    armed = 0;
     led_set(0);
     display_result(shown, 0);
 
@@ -90,7 +86,6 @@ static void abandon(const char *error)
     uart_write(error);
     uart_write("\r\n");
     pending = 0;
-    armed = 0;
     led_set(0);
     display_result("NOT SIGNED", error);
     wipe(&request, sizeof(request));
@@ -114,24 +109,12 @@ static void show_approved(uint32_t counter)
     display_result("APPROVED", detail);
 }
 
-static void approve(void)
+/* The person chose the host's code on the secure element, which signed;
+ * the signature was checked (secure_element.h). */
+static void approved(uint32_t counter, uint8_t signature[SIGNER_SIGNATURE_LENGTH])
 {
     static const char hex[] = "0123456789abcdef";
-    uint8_t signature[SIGNER_SIGNATURE_LENGTH];
     char encoded[2u * SIGNER_SIGNATURE_LENGTH + 1u];
-    uint32_t counter = 0u;
-    const char *error;
-
-    /* The secure element stores the next counter value, signs, and the
-     * signature is checked here before it is sent (secure_element.h). */
-    watchdog_kick();
-    error = se_sign(request.request_id, request.digest, request.target,
-                    request.expires_at, &counter, signature);
-    watchdog_kick();
-    if (error != 0) {
-        abandon(error);
-        return;
-    }
 
     for (uint32_t i = 0u; i < SIGNER_SIGNATURE_LENGTH; ++i) {
         encoded[2u * i] = hex[signature[i] >> 4];
@@ -140,7 +123,6 @@ static void approve(void)
     encoded[2u * SIGNER_SIGNATURE_LENGTH] = '\0';
 
     pending = 0;
-    armed = 0;
     led_set(0);
     show_approved(counter);
 
@@ -153,7 +135,32 @@ static void approve(void)
     uart_write("\r\n");
 
     wipe(&request, sizeof(request));
-    wipe(signature, sizeof(signature));
+    wipe(signature, SIGNER_SIGNATURE_LENGTH);
+}
+
+static void conclude(enum se_outcome outcome, uint32_t counter,
+                     uint8_t signature[SIGNER_SIGNATURE_LENGTH], const char *error)
+{
+    switch (outcome) {
+    case SE_APPROVED:
+        approved(counter, signature);
+        break;
+    case SE_REJECTED:
+        finish("REJECTED3", "REJECTED");
+        break;
+    case SE_TIMED_OUT:
+        finish("TIMEOUT3", "TIMED OUT");
+        break;
+    case SE_CANCELLED:
+        finish("CANCELLED3", "CANCELLED");
+        break;
+    case SE_FAILED:
+        abandon(error != 0 ? error : "SECURE_ELEMENT_FAILURE");
+        break;
+    case SE_WAITING:
+    default:
+        break;
+    }
 }
 
 int approval_is_pending(void)
@@ -165,6 +172,7 @@ int approval_start(const char *fields, uint32_t now)
 {
     struct pending_request parsed;
     const char *cursor = fields;
+    const char *error;
 
     if (pending) {
         return 0;
@@ -182,18 +190,27 @@ int approval_start(const char *fields, uint32_t now)
     }
 
     /* Show the request before it can be approved. If a display is fitted
-     * but cannot show it, the request is refused: the button must never
-     * approve something the person cannot see. */
+     * but cannot show it, the request is refused. */
     if (!display_request(parsed.request_id, parsed.digest, parsed.target)) {
         uart_write("ERR DISPLAY_FAILURE\r\n");
         return 1;
     }
 
+    /* The secure element shows it on its own display, with the codes to
+     * choose from: only the person there can approve. */
+    error = se_request(parsed.request_id, parsed.digest, parsed.target,
+                       parsed.expires_at);
+    if (error != 0) {
+        uart_write("ERR ");
+        uart_write(error);
+        uart_write("\r\n");
+        display_result("NOT SIGNED", error);
+        wipe(&parsed, sizeof(parsed));
+        return 1;
+    }
+
     request = parsed;
     started_at = now;
-    raw_since = now;
-    last_raw = button_pressed();
-    armed = 0;
     pending = 1;
     led_set(1);
 
@@ -205,38 +222,40 @@ int approval_start(const char *fields, uint32_t now)
 
 int approval_cancel(void)
 {
+    uint8_t signature[SIGNER_SIGNATURE_LENGTH];
+    uint32_t counter = 0u;
+    const char *error = 0;
+    enum se_outcome outcome;
+
     if (!pending) {
         return 0;
     }
-
-    finish("CANCELLED3", "CANCELLED");
+    /* The person may have chosen just before: then that outcome stands. */
+    outcome = se_cancel(&counter, signature, &error);
+    conclude(outcome, counter, signature, error);
     return 1;
 }
 
 void approval_poll(uint32_t now)
 {
+    uint8_t signature[SIGNER_SIGNATURE_LENGTH];
+    uint32_t counter = 0u;
+    const char *error = 0;
+    enum se_outcome outcome;
+
     if (!pending) {
         return;
     }
 
-    if ((uint32_t)(now - started_at) >= APPROVAL_TIMEOUT_MS) {
-        finish("TIMEOUT3", "TIMED OUT");
-        return;
+    outcome = se_poll(&counter, signature, &error);
+    if (outcome == SE_WAITING &&
+        (uint32_t)(now - started_at) >= APPROVAL_TIMEOUT_MS) {
+        /* The secure element times out first; this covers one that does
+         * not answer any more. */
+        outcome = se_cancel(&counter, signature, &error);
+        if (outcome == SE_CANCELLED) {
+            outcome = SE_TIMED_OUT;
+        }
     }
-
-    int raw = button_pressed();
-    if (raw != last_raw) {
-        last_raw = raw;
-        raw_since = now;
-    }
-
-    if ((uint32_t)(now - raw_since) < APPROVAL_DEBOUNCE_MS) {
-        return;
-    }
-
-    if (!raw) {
-        armed = 1;
-    } else if (armed) {
-        approve();
-    }
+    conclude(outcome, counter, signature, error);
 }
