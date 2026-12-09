@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import firmware_image, firmware_update, minisign
+from . import firmware_image, firmware_update, gate, minisign
 from .keys import key_id, load_trusted_key, parse_public_key, save_public_key
 from .policy import load_policy
 from .protocol import (
@@ -289,6 +289,31 @@ def command_verify(args):
     return EXIT_OK
 
 
+def command_gate_check(args):
+    """On the deployment target: allow this file once, or refuse."""
+    policy = load_policy(args.policy)
+    operation, names = gate.check_and_record(
+        args.file, args.receipt, policy=policy, target=args.target,
+        state_path=args.state,
+    )
+    print(f"DEPLOY-OK {operation.request_id} {operation.digest} {operation.target}")
+    print(f"Approved by {', '.join(names)} (policy sha256 {policy.sha256[:16]}); "
+          f"recorded in {args.state}.")
+    return EXIT_OK
+
+
+def command_gate_status(args):
+    """Show what the deployment target has accepted."""
+    state = gate.load_state(args.state, args.target)
+    print(f"TARGET {state['target']}: {len(state['deployed'])} deployments")
+    for device, counter in sorted(state["counters"].items()):
+        print(f"COUNTER {device} {counter}")
+    for entry in state["deployed"][-args.last:]:
+        print(f"DEPLOYED {entry['request_id']} {entry['digest']} at {entry['deployed_at']} "
+              f"by {', '.join(entry['approved_by'])}")
+    return EXIT_OK
+
+
 def command_policy_check(args):
     """Parse a policy strictly and print what it allows."""
     policy = load_policy(args.policy)
@@ -511,6 +536,28 @@ def build_parser():
     verify.add_argument("--target")
     add_trust_options(verify, policy=True)
     verify.set_defaults(handler=command_verify)
+
+    gate_parser = commands.add_parser(
+        "gate", help="deployment gate: the target's own check (single use, counters)"
+    )
+    gate_commands = gate_parser.add_subparsers(dest="gate_command", required=True)
+    gate_check = gate_commands.add_parser(
+        "check", help="allow a deployment once: quorum receipt, own policy, own state"
+    )
+    gate_check.add_argument("file", type=Path)
+    gate_check.add_argument("--receipt", type=Path, required=True,
+                            help="quorum receipt (from accept --policy --receipt-out)")
+    gate_check.add_argument("--policy", type=Path, required=True,
+                            help="the target's own copy of the policy")
+    gate_check.add_argument("--target", required=True)
+    gate_check.add_argument("--state", type=Path, required=True,
+                            help="the target's gate state (JSON, created if missing)")
+    gate_check.set_defaults(handler=command_gate_check)
+    gate_status = gate_commands.add_parser("status", help="show the gate state")
+    gate_status.add_argument("--state", type=Path, required=True)
+    gate_status.add_argument("--target", required=True)
+    gate_status.add_argument("--last", type=int, default=10, help="deployments to list")
+    gate_status.set_defaults(handler=command_gate_status)
 
     policy = commands.add_parser("policy", help="approval policies (M-of-N)")
     policy_commands = policy.add_subparsers(dest="policy_command", required=True)

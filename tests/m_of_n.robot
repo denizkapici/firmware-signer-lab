@@ -1,7 +1,7 @@
 *** Settings ***
 Documentation     M-of-N end to end: two simulated boards (each a signer MCU and
 ...               its secure element), the host CLI and a policy that needs
-...               both devices for production.
+...               both devices for production; then the deployment gate.
 Resource          ${RENODEKEYWORDS}
 Resource          secure_element.resource
 Library           Process
@@ -90,6 +90,51 @@ Run CLI In Emulation
         Sleep    20 milliseconds
     END
     ${result}=    Wait For Process    ${process}    timeout=10 seconds    on_timeout=kill
+    Log    ${result.stdout}
+    Log    ${result.stderr}
+    RETURN    ${result}
+
+Run Script With Choices
+    [Documentation]    Runs a command while the emulation advances. Each time
+    ...                it asks a device (prints PENDING), the person at the
+    ...                next board of ${boards} chooses the host's code.
+    [Arguments]    ${name}    ${boards}    @{command}
+    ${process}=    Start Process    @{command}
+    ...    env:SIGNER_HOST_PYTHON=%{SIGNER_HOST_PYTHON=python3}
+    ...    stdout=${PTY_DIR}/${name}.stdout    stderr=${PTY_DIR}/${name}.stderr
+    @{remaining}=    Split String    ${boards}
+    ${chosen}=    Set Variable    ${0}
+    FOR    ${index}    IN RANGE    1200
+        Execute Command    emulation RunFor "0.050"
+        ${running}=    Is Process Running    ${process}
+        IF    not ${running}    BREAK
+        ${output}=    Get File    ${PTY_DIR}/${name}.stdout
+        ${pending}=    Evaluate    $output.count('PENDING: choose the code on the device.')
+        IF    ${pending} > ${chosen}
+            IF    $remaining[${chosen}] == 'a'
+                Use Board A
+            ELSE
+                Use Board B
+            END
+            # The fields of the operation, as 'request' printed them.
+            ${fields}=    Evaluate    re.search(r"^REQUEST3 (.+)$", $output, re.M).group(1)
+            ...    modules=re
+            Choose Code On Secure Element    ${fields}
+            ${chosen}=    Evaluate    ${chosen} + 1
+        END
+        Sleep    20 milliseconds
+    END
+    ${result}=    Wait For Process    ${process}    timeout=10 seconds    on_timeout=kill
+    Log    ${result.stdout}
+    Log    ${result.stderr}
+    RETURN    ${result}
+
+Deploy
+    ${result}=    Run Process    bash    ${CURDIR}/../scripts/deploy-gated.sh
+    ...    --target    production    --policy    ${PTY_DIR}/target-policy.json
+    ...    --state    ${PTY_DIR}/gate-production.json    --receipt    ${PTY_DIR}/quorum.json
+    ...    ${FIRMWARE}    ${PTY_DIR}/deployed
+    ...    env:SIGNER_HOST_PYTHON=%{SIGNER_HOST_PYTHON=python3}
     Log    ${result.stdout}
     Log    ${result.stderr}
     RETURN    ${result}
@@ -197,3 +242,32 @@ Production Should Need Both Devices
     ...    --policy    ${PTY_DIR}/policy.json    env:PYTHONPATH=${HOST_DIR}
     Should Be Equal As Integers    ${single.rc}    1
     Should Contain    ${single.stderr}    needs 2
+
+Deployment Should Need Both Devices And Happen Once
+    # The deciding host: its device list and policy. The target keeps its
+    # own copy of the policy and its own gate state.
+    ${devices}=    Catenate    SEPARATOR=\n
+    ...    a ${PTY_DIR}/uart-a ${PTY_DIR}/device-a.hex
+    ...    b ${PTY_DIR}/uart-b ${PTY_DIR}/device-b.hex
+    Create File    ${PTY_DIR}/devices    ${devices}\n
+    Copy File    ${PTY_DIR}/policy.json    ${PTY_DIR}/target-policy.json
+    ${operation}=    Run Script With Choices    collect    a b
+    ...    bash    ${CURDIR}/../scripts/collect-approvals.sh
+    ...    --target    production    --database    ${PTY_DIR}/approvals.sqlite3
+    ...    --policy    ${PTY_DIR}/policy.json    --devices    ${PTY_DIR}/devices
+    ...    --out    ${PTY_DIR}/quorum.json    ${FIRMWARE}
+    Should Be Equal As Integers    ${operation.rc}    0    ${operation.stderr}
+    Should Contain    ${operation.stdout}    Approved by a, b
+
+    ${first}=    Deploy
+    Should Be Equal As Integers    ${first.rc}    0    ${first.stderr}
+    Should Contain    ${first.stdout}    DEPLOYED ${PTY_DIR}/deployed/signer.bin
+    File Should Exist    ${PTY_DIR}/deployed/signer.bin
+
+    # The same receipt cannot deploy again, whatever the host's database says.
+    Remove File    ${PTY_DIR}/deployed/signer.bin
+    Remove File    ${PTY_DIR}/approvals.sqlite3
+    ${second}=    Deploy
+    Should Be Equal As Integers    ${second.rc}    1
+    Should Contain    ${second.stderr}    already deployed
+    File Should Not Exist    ${PTY_DIR}/deployed/signer.bin

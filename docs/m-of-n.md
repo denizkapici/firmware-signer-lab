@@ -152,10 +152,10 @@ fields.
   `verify`, not the one in force when it was accepted.
 - The policy, the database and the deciding host are trusted together
   (threats T7, T14 in the [threat model](threat-model.md)): a compromised
-  deployer host can consume an operation without enough approvals in its
-  own database. A deployment target that checks the quorum receipt itself
-  with its own copy of the policy (the deployment gate, v0.13) does not
-  depend on that host.
+  deciding host can consume an operation without enough approvals in its
+  own database. The [deployment gate](deployment-gate.md) (v0.13) checks
+  the quorum receipt on the target, with the target's own copy of the
+  policy, and does not depend on that host.
 
 ## Tests
 

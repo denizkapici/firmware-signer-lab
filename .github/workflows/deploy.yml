@@ -1,0 +1,101 @@
+name: Deploy
+
+# Deploys a signed release to a target, only after the approvers' devices
+# approve it (M-of-N) and the target's own gate accepts the quorum receipt.
+# It runs on a self-hosted runner labelled 'signer-lab' that has the
+# devices attached (or runs the Renode demo boards), started by hand from
+# Actions -> Deploy -> Run workflow. CI never runs it. Runner setup and the
+# files it needs: docs/deployment-gate.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Release tag to deploy (vX.Y.Z)
+        required: true
+        type: string
+      target:
+        description: Deployment target, as named in the policy
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+
+permissions:
+  contents: read
+
+# One deployment per target at a time; never cancel one that is waiting
+# for the approvers.
+concurrency:
+  group: deploy-${{ inputs.target }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Approve and deploy
+    runs-on: [self-hosted, signer-lab]
+    timeout-minutes: 30
+    env:
+      RELEASE: ${{ inputs.release }}
+      TARGET: ${{ inputs.target }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the inputs and the runner setup
+        run: |
+          if [[ ! "$RELEASE" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The release must look like v1.2.3."
+            exit 1
+          fi
+          if [ -z "${SIGNER_LAB_HOME:-}" ]; then
+            echo "::error::Set SIGNER_LAB_HOME on the runner (docs/deployment-gate.md)."
+            exit 1
+          fi
+          for file in devices policy.json target-policy.json; do
+            if [ ! -f "$SIGNER_LAB_HOME/$file" ]; then
+              echo "::error::Missing $SIGNER_LAB_HOME/$file."
+              exit 1
+            fi
+          done
+
+      - name: Download and verify the release
+        run: |
+          dir="$RUNNER_TEMP/release"
+          image="signer-lab-$RELEASE-slot-a.bin"
+          rm -rf "$dir"
+          mkdir -p "$dir"
+          for file in SHA256SUMS SHA256SUMS.minisig "$image" "$image.minisig"; do
+            curl -fsSL -o "$dir/$file" \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/$RELEASE/$file"
+          done
+          # The minisign key from the repository, not from the release.
+          ./scripts/signer-lab release verify "$dir/SHA256SUMS" "$dir/$image" \
+            --minisign-key keys/release.minisign.pub --release "$RELEASE"
+          echo "IMAGE=$dir/$image" >> "$GITHUB_ENV"
+
+      - name: Ask the approvers' devices
+        run: |
+          ./scripts/collect-approvals.sh --target "$TARGET" \
+            --database "$SIGNER_LAB_HOME/approvals.sqlite3" \
+            --policy "$SIGNER_LAB_HOME/policy.json" \
+            --devices "$SIGNER_LAB_HOME/devices" \
+            --out "$RUNNER_TEMP/quorum.json" "$IMAGE"
+
+      - name: Deploy through the target's gate
+        run: |
+          ./scripts/deploy-gated.sh --target "$TARGET" \
+            --policy "$SIGNER_LAB_HOME/target-policy.json" \
+            --state "$SIGNER_LAB_HOME/gate-$TARGET.json" \
+            --receipt "$RUNNER_TEMP/quorum.json" \
+            "$IMAGE" "$SIGNER_LAB_HOME/deployed/$TARGET"
+
+      - name: Keep the quorum receipt
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quorum-receipt-${{ inputs.target }}-${{ inputs.release }}
+          path: ${{ runner.temp }}/quorum.json
+          if-no-files-found: error
