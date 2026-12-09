@@ -161,14 +161,28 @@ Renode and CI. Threat numbers refer to [threat-model.md](threat-model.md).
 - The secure element locks again after 5 minutes without activity; its
   Renode tests move the secure element's clock instead of waiting.
 - Changed from the plan: release checks still use the GitHub review
-  gate; checking approvals at deployment is the next step (v0.13).
+  gate; checking approvals at deployment came in v0.13.
+
+## 4f. Deployment gate — done (v0.13) (T7, T14)
+
+- `signer-lab gate check` on the deployment target: the quorum receipt
+  against the target's own copy of the policy, the file digest and the
+  expiry; its own record of deployed request IDs and per-device counter
+  marks in a state file, replaced atomically under a lock
+  ([deployment-gate.md](deployment-gate.md)).
+- `scripts/collect-approvals.sh` (deciding host: request, every device in
+  turn, accept) and `scripts/deploy-gated.sh` (target: check the staged
+  copy, then rename it into place).
+- `.github/workflows/deploy.yml`: by hand, on a self-hosted runner with the
+  devices; verifies the release, collects the approvals, deploys through
+  the gate and keeps the quorum receipt. Checked with actionlint.
+- Renode: two boards, the whole pipeline, and the same receipt refused
+  again after the host's database is deleted.
+- Changed from the plan: the workflow cannot run in CI (hosted runners
+  cannot reach the devices), so its scripts are what the tests run.
 
 ## Plan (one version per step)
 
-- **v0.13 Deployment gate:** a GitHub Actions step that waits for an
-  approval from the devices before deploying (self-hosted runner), and a
-  deployment target that checks the quorum receipt against its own copy
-  of the policy.
 - **v0.14 Transparency log:** every approval is appended to a Merkle
   log; deployment refuses signatures that are not in it.
 - **v0.15 Attestation and fault injection:** the secure element signs
