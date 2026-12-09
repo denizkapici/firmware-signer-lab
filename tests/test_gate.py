@@ -1,6 +1,8 @@
 """Deployment gate: the target's own check of a quorum receipt."""
 
 import json
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -8,7 +10,7 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-import helpers  # noqa: F401  (makes signer_lab importable)
+import helpers
 from helpers import raw_public_key, signed_line
 from signer_lab.gate import GateError, check_and_record, load_state
 from signer_lab.policy import PolicyError, parse_policy
@@ -137,6 +139,63 @@ class GateTests(GateFixture):
         for thread in threads:
             thread.join(timeout=20)
         self.assertEqual(sorted(results), [False, False, False, True])
+
+
+class DeployScriptTests(GateFixture):
+    """scripts/deploy-gated.sh and 'signer-lab gate', as separate processes."""
+
+    def deploy(self, receipt, *extra):
+        self.policy_path = self.root / "policy.json"
+        self.policy_path.write_text(json.dumps(self.policy_document))
+        return subprocess.run(
+            ["bash", str(helpers.ROOT / "scripts/deploy-gated.sh"), "--target", "production",
+             "--policy", str(self.policy_path), "--state", str(self.state),
+             "--receipt", str(receipt), *extra, str(self.file), str(self.root / "deployed")],
+            capture_output=True, text=True, timeout=30,
+            env={"PATH": "/usr/bin:/bin", "SIGNER_HOST_PYTHON": sys.executable},
+        )
+
+    def test_script_installs_once(self):
+        receipt = self.receipt()
+        first = self.deploy(receipt)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn("DEPLOY-OK", first.stdout)
+        installed = self.root / "deployed" / "firmware.bin"
+        self.assertEqual(installed.read_bytes(), b"gate test firmware")
+
+        installed.unlink()
+        second = self.deploy(receipt)
+        self.assertEqual(second.returncode, 1)
+        self.assertIn("already deployed", second.stderr)
+        self.assertFalse(installed.exists())
+        self.assertEqual(list((self.root / "deployed").iterdir()), [])
+
+    def test_script_refuses_a_receipt_below_the_policy(self):
+        result = self.deploy(self.receipt({"alice": 1}))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("needs 2", result.stderr)
+        self.assertEqual(list((self.root / "deployed").iterdir()), [])
+
+    def test_script_usage(self):
+        result = subprocess.run(
+            ["bash", str(helpers.ROOT / "scripts/deploy-gated.sh"), "--target", "x"],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("deploy-gated.sh --target", result.stderr)
+
+    def test_gate_status(self):
+        self.assertEqual(self.deploy(self.receipt({"alice": 4, "bob": 7})).returncode, 0)
+        result = subprocess.run(
+            [sys.executable, "-m", "signer_lab", "gate", "status", "--state", str(self.state),
+             "--target", "production"],
+            capture_output=True, text=True, timeout=20,
+            env={"PYTHONPATH": str(helpers.ROOT / "host")},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("TARGET production: 1 deployments", result.stdout)
+        self.assertIn("by alice, bob", result.stdout)
+        self.assertEqual(result.stdout.count("COUNTER ED25519-SHA256-"), 2)
 
 
 if __name__ == "__main__":
