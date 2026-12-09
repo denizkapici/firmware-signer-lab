@@ -1,0 +1,4 @@
+self-hosted-runner:
+  # The runner with the approvers' devices (deploy.yml, docs/deployment-gate.md).
+  labels:
+    - signer-lab
