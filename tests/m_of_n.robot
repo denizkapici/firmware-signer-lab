@@ -133,6 +133,7 @@ Deploy
     ${result}=    Run Process    bash    ${CURDIR}/../scripts/deploy-gated.sh
     ...    --target    production    --policy    ${PTY_DIR}/target-policy.json
     ...    --state    ${PTY_DIR}/gate-production.json    --receipt    ${PTY_DIR}/quorum.json
+    ...    --log    ${PTY_DIR}/log    --log-key    ${PTY_DIR}/target-log.pub
     ...    ${FIRMWARE}    ${PTY_DIR}/deployed
     ...    env:SIGNER_HOST_PYTHON=%{SIGNER_HOST_PYTHON=python3}
     Log    ${result.stdout}
@@ -251,13 +252,18 @@ Deployment Should Need Both Devices And Happen Once
     ...    b ${PTY_DIR}/uart-b ${PTY_DIR}/device-b.hex
     Create File    ${PTY_DIR}/devices    ${devices}\n
     Copy File    ${PTY_DIR}/policy.json    ${PTY_DIR}/target-policy.json
+    ${init}=    Run Process    bash    ${CURDIR}/../scripts/signer-lab    log    init
+    ...    ${PTY_DIR}/log    env:SIGNER_HOST_PYTHON=%{SIGNER_HOST_PYTHON=python3}
+    Should Be Equal As Integers    ${init.rc}    0    ${init.stderr}
+    Copy File    ${PTY_DIR}/log/log.pub    ${PTY_DIR}/target-log.pub
     ${operation}=    Run Script With Choices    collect    a b
     ...    bash    ${CURDIR}/../scripts/collect-approvals.sh
     ...    --target    production    --database    ${PTY_DIR}/approvals.sqlite3
     ...    --policy    ${PTY_DIR}/policy.json    --devices    ${PTY_DIR}/devices
-    ...    --out    ${PTY_DIR}/quorum.json    ${FIRMWARE}
+    ...    --out    ${PTY_DIR}/quorum.json    --log    ${PTY_DIR}/log    ${FIRMWARE}
     Should Be Equal As Integers    ${operation.rc}    0    ${operation.stderr}
     Should Contain    ${operation.stdout}    Approved by a, b
+    Should Contain    ${operation.stdout}    Logged as entry 0
 
     ${first}=    Deploy
     Should Be Equal As Integers    ${first.rc}    0    ${first.stderr}
@@ -271,3 +277,13 @@ Deployment Should Need Both Devices And Happen Once
     Should Be Equal As Integers    ${second.rc}    1
     Should Contain    ${second.stderr}    already deployed
     File Should Not Exist    ${PTY_DIR}/deployed/signer.bin
+
+    # Anyone with a copy of the log sees the approval: both devices, their
+    # counters, and no counter that was signed but not logged.
+    ${audit}=    Run Process    bash    ${CURDIR}/../scripts/signer-lab    log    audit
+    ...    ${PTY_DIR}/log    --log-key    ${PTY_DIR}/target-log.pub
+    ...    --policy    ${PTY_DIR}/policy.json
+    ...    env:SIGNER_HOST_PYTHON=%{SIGNER_HOST_PYTHON=python3}
+    Should Be Equal As Integers    ${audit.rc}    0    ${audit.stderr}
+    Should Contain    ${audit.stdout}    ENTRY 0
+    Should Contain    ${audit.stdout}    0 devices with gaps

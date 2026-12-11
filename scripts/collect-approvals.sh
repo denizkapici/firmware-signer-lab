@@ -3,14 +3,15 @@
 # in turn, and accept the operation if the approvals meet the policy.
 #
 #   scripts/collect-approvals.sh --target T --database DB --policy POLICY \
-#       --devices DEVICES --out QUORUM_RECEIPT FILE
+#       --devices DEVICES --out QUORUM_RECEIPT [--log LOG] FILE
 #
 # DEVICES lists one device per line: "<name> <port> <public key file>"
 # (blank lines and lines starting with # are ignored). Each device shows the
 # request and four codes; the person at it chooses the code printed here.
 # A device that is not approved (wrong code, timeout, not connected) is
 # skipped; 'accept' then decides whether the others are enough.
-# Writes the quorum receipt for the deployment gate (deploy-gated.sh).
+# Writes the quorum receipt for the deployment gate (deploy-gated.sh) and,
+# with --log, appends it to the transparency log.
 set -euo pipefail
 
 PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -21,7 +22,7 @@ usage() {
     exit 1
 }
 
-target="" database="" policy="" devices="" out=""
+target="" database="" policy="" devices="" out="" log=""
 while [ "$#" -gt 1 ]; do
     case "$1" in
         --target) target="$2" ;;
@@ -29,6 +30,7 @@ while [ "$#" -gt 1 ]; do
         --policy) policy="$2" ;;
         --devices) devices="$2" ;;
         --out) out="$2" ;;
+        --log) log="$2" ;;
         *) usage ;;
     esac
     shift 2
@@ -64,5 +66,9 @@ done 3< "$devices"
 
 [ "${#receipts[@]}" -gt 0 ] || { printf 'No device approved.\n' >&2; exit 2; }
 printf '\n'
+logging=()
+if [ -n "$log" ]; then
+    logging=(--log "$log")
+fi
 "$CLI" accept "$file" --target "$target" --database "$database" \
-    --policy "$policy" "${receipts[@]}" --receipt-out "$out"
+    --policy "$policy" "${receipts[@]}" --receipt-out "$out" "${logging[@]}"

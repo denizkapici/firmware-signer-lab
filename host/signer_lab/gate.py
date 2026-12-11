@@ -10,7 +10,12 @@ its *own* state:
 - the request IDs it has deployed (each operation is deployed once);
 - for every device, the highest counter it has accepted (a receipt whose
   approvals are not newer is refused, so an old receipt cannot be
-  replayed even after the host database is rolled back).
+  replayed even after the host database is rolled back);
+- with a transparency log (v0.14): the log checkpoint it last saw. The
+  receipt must be in the log, the log's checkpoint must be signed by the
+  log key the target trusts, and the log must only have grown since then
+  (an RFC 9162 consistency proof), so approvals cannot be hidden from the
+  log or the log rewritten without the target noticing.
 
 The state is a small JSON file per target, replaced atomically (written
 to a temporary file, flushed, renamed) under an exclusive lock, so a
@@ -26,8 +31,19 @@ from pathlib import Path
 
 from .keys import key_id
 from .receipt import verify_quorum_receipt
+from .tlog import (
+    LogError,
+    TransparencyLog,
+    consistency_proof,
+    find_entry,
+    inclusion_proof,
+    leaf_hash,
+    verify_consistency,
+    verify_inclusion,
+)
 
-STATE_VERSION = 1
+STATE_VERSION = 2
+STATE_FIELDS = {"version", "target", "counters", "deployed", "log"}
 
 
 class GateError(ValueError):
@@ -35,7 +51,8 @@ class GateError(ValueError):
 
 
 def _empty_state(target):
-    return {"version": STATE_VERSION, "target": target, "counters": {}, "deployed": []}
+    return {"version": STATE_VERSION, "target": target, "counters": {}, "deployed": [],
+            "log": None}
 
 
 def _unique_fields(pairs):
@@ -56,12 +73,19 @@ def load_state(path, target):
         state = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=_unique_fields)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise GateError(f"Gate state is not valid JSON: {error}") from error
+    if isinstance(state, dict) and state.get("version") == 1 and set(state) == (
+        STATE_FIELDS - {"log"}
+    ):
+        # v0.13 state: no log seen yet.
+        state = dict(state, version=STATE_VERSION, log=None)
     if (
         not isinstance(state, dict)
-        or set(state) != {"version", "target", "counters", "deployed"}
+        or set(state) != STATE_FIELDS
         or state["version"] != STATE_VERSION
         or not isinstance(state["counters"], dict)
         or not isinstance(state["deployed"], list)
+        or not (state["log"] is None or (
+            isinstance(state["log"], dict) and set(state["log"]) == {"size", "root"}))
     ):
         raise GateError("Gate state is invalid.")
     if state["target"] != target:
@@ -99,14 +123,41 @@ def _locked(path):
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
-def check_and_record(file_path, receipt_path, *, policy, target, state_path, now=None):
+def _check_log(log_dir, log_public_key, receipt_path, previous):
+    """The receipt is in the log, the log matches its signed checkpoint, and
+    the log only grew since `previous` ({"size", "root"} or None).
+    Returns the new {"size", "root"}."""
+    size, root, entries = TransparencyLog(log_dir).verify(log_public_key)
+    receipt = json.loads(Path(receipt_path).read_text(encoding="utf-8"))
+    index = find_entry(entries, receipt)
+    leaves = [leaf_hash(entry) for entry in entries]
+    if not verify_inclusion(index, size, leaves[index], inclusion_proof(index, leaves), root):
+        raise LogError("Inclusion proof does not verify.")
+    if previous is not None and previous["size"] > 0:
+        old_size, old_root = previous["size"], bytes.fromhex(previous["root"])
+        if old_size > size or not verify_consistency(
+            old_size, size, old_root, root, consistency_proof(old_size, leaves)
+        ):
+            raise LogError(
+                "The log is not an extension of the log this target saw before "
+                "(entries removed or changed)."
+            )
+    return {"size": size, "root": root.hex()}
+
+
+def check_and_record(file_path, receipt_path, *, policy, target, state_path, now=None,
+                     log_dir=None, log_public_key=None):
     """Allow the deployment of `file_path` to `target` once, or raise.
 
     Checks the quorum receipt against the target's policy, the file digest,
     the target and the expiry, then that the operation was not deployed
     before and every approving device's counter is newer than the last one
-    this target accepted. Records the deployment before returning.
+    this target accepted. With `log_dir` and `log_public_key`, the receipt
+    must also be in the transparency log (see _check_log). Records the
+    deployment before returning.
     Returns (operation, names of the approvers that count)."""
+    if (log_dir is None) != (log_public_key is None):
+        raise GateError("Give both the log and its public key, or neither.")
     operation, approvals, names = verify_quorum_receipt(
         file_path, receipt_path, policy=policy, target=target,
     )
@@ -128,8 +179,15 @@ def check_and_record(file_path, receipt_path, *, policy, target, state_path, now
                     f"last counter {last} this target accepted from that device."
                 )
 
+        log_seen = state["log"]
+        if log_dir is not None:
+            log_seen = _check_log(log_dir, log_public_key, receipt_path, state["log"])
+        elif state["log"] is not None:
+            raise GateError("This target checks the transparency log: give --log.")
+
         for approval in approvals:
             state["counters"][key_id(approval.trusted_key)] = approval.counter
+        state["log"] = log_seen
         state["deployed"].append({
             "request_id": operation.request_id,
             "digest": operation.digest,

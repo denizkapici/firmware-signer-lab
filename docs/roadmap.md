@@ -181,10 +181,24 @@ Renode and CI. Threat numbers refer to [threat-model.md](threat-model.md).
 - Changed from the plan: the workflow cannot run in CI (hosted runners
   cannot reach the devices), so its scripts are what the tests run.
 
+## 4g. Transparency log — done (v0.14) (T15, T7b)
+
+- Every accepted quorum receipt is appended to an append-only Merkle log
+  (RFC 9162 hashing, inclusion and consistency proofs) with a checkpoint
+  signed by the log key ([transparency-log.md](transparency-log.md)).
+- `signer-lab log init | append | status | audit`; `accept --log`. The
+  audit lists every approval and, per device, the counters that were
+  signed but never logged (T7b).
+- The deployment gate refuses receipts that are not in the log and checks
+  that the log only grew since it last looked; once a target has seen a
+  log it always needs it. Scripts, workflow and the two-board Renode test
+  use the log.
+- Tested against the Certificate Transparency test data and every tree of
+  up to 33 entries.
+- Not yet: comparing checkpoints between targets (split views).
+
 ## Plan (one version per step)
 
-- **v0.14 Transparency log:** every approval is appended to a Merkle
-  log; deployment refuses signatures that are not in it.
 - **v0.15 Attestation and fault injection:** the secure element signs
   boot measurements; Renode instruction-skip tests and hardened checks.
 - **v0.16 Key backup:** Shamir split of the secure element seed and a

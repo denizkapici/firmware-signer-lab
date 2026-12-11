@@ -1,6 +1,7 @@
 """Command line interface: python -m signer_lab <command> ..."""
 
 import argparse
+import json
 import math
 import secrets
 import sqlite3
@@ -8,7 +9,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import firmware_image, firmware_update, gate, minisign
+from . import firmware_image, firmware_update, gate, minisign, tlog
 from .keys import key_id, load_trusted_key, parse_public_key, save_public_key
 from .policy import load_policy
 from .protocol import (
@@ -21,6 +22,7 @@ from .protocol import (
 from .receipt import (
     load_device_receipts,
     load_operation,
+    load_quorum_receipt,
     load_receipt,
     receipt_kind,
     save_operation,
@@ -213,6 +215,8 @@ def approve_operation(args, key):
 def command_accept(args):
     """Consume a registered operation once: with --public-key-file one
     device receipt; with --policy the device receipts that meet the policy."""
+    if args.log is not None and (args.policy is None or args.receipt_out is None):
+        raise ValueError("accept --log needs --policy and --receipt-out.")
     if args.policy is None:
         if len(args.receipt) != 1:
             raise ValueError("With --public-key-file, give exactly one --receipt.")
@@ -245,6 +249,10 @@ def command_accept(args):
     if args.policy is not None and args.receipt_out is not None:
         save_quorum_receipt(args.receipt_out, operation, approvals)
         print(f"Receipt saved: {args.receipt_out}")
+        if args.log is not None:
+            receipt = json.loads(args.receipt_out.read_text(encoding="utf-8"))
+            index = tlog.TransparencyLog(args.log).append(receipt)
+            print(f"Logged as entry {index} in {args.log}")
     counters = ",".join(str(approval.counter) for approval in approvals)
     print(
         f"ACCEPTED3 {operation.request_id} {operation.digest} {operation.target} "
@@ -292,9 +300,10 @@ def command_verify(args):
 def command_gate_check(args):
     """On the deployment target: allow this file once, or refuse."""
     policy = load_policy(args.policy)
+    log_key = None if args.log_key is None else tlog.load_log_public_key(args.log_key)
     operation, names = gate.check_and_record(
         args.file, args.receipt, policy=policy, target=args.target,
-        state_path=args.state,
+        state_path=args.state, log_dir=args.log, log_public_key=log_key,
     )
     print(f"DEPLOY-OK {operation.request_id} {operation.digest} {operation.target}")
     print(f"Approved by {', '.join(names)} (policy sha256 {policy.sha256[:16]}); "
@@ -306,12 +315,84 @@ def command_gate_status(args):
     """Show what the deployment target has accepted."""
     state = gate.load_state(args.state, args.target)
     print(f"TARGET {state['target']}: {len(state['deployed'])} deployments")
+    if state["log"] is not None:
+        print(f"LOG size {state['log']['size']} root {state['log']['root']}")
     for device, counter in sorted(state["counters"].items()):
         print(f"COUNTER {device} {counter}")
     for entry in state["deployed"][-args.last:]:
         print(f"DEPLOYED {entry['request_id']} {entry['digest']} at {entry['deployed_at']} "
               f"by {', '.join(entry['approved_by'])}")
     return EXIT_OK
+
+
+def command_log_init(args):
+    log = tlog.TransparencyLog.create(args.log)
+    print(f"LOG {args.log} created; public key {log.public_path} "
+          f"(give a copy to every verifier); keep {log.key_path} private.")
+    return EXIT_OK
+
+
+def command_log_append(args):
+    """Append a quorum receipt that meets the policy (accept --log does this)."""
+    policy = load_policy(args.policy)
+    receipt = json.loads(args.receipt.read_text(encoding="utf-8"))
+    load_quorum_receipt(args.receipt, policy=policy)
+    index = tlog.TransparencyLog(args.log).append(receipt)
+    print(f"Logged as entry {index} in {args.log}")
+    return EXIT_OK
+
+
+def command_log_status(args):
+    size, root, _ = tlog.TransparencyLog(args.log).verify(
+        tlog.load_log_public_key(args.log_key)
+    )
+    print(f"LOG size {size} root {root.hex()}")
+    print("Signed checkpoint verified; the entries match it.")
+    return EXIT_OK
+
+
+def command_log_audit(args):
+    """Every logged approval, and device counters that are not in the log."""
+    policy = load_policy(args.policy)
+    size, root, entries = tlog.TransparencyLog(args.log).verify(
+        tlog.load_log_public_key(args.log_key)
+    )
+    names = {key_id(key): name for name, key in policy.devices.items()}
+    counters = {}
+    for index, entry in enumerate(entries):
+        receipt = json.loads(entry)
+        approvals = ", ".join(
+            f"{names.get(a['key_id'], a['key_id'][:24])}#{a['counter']}"
+            for a in receipt["approvals"]
+        )
+        print(f"ENTRY {index} {receipt['request_id']} {receipt['target']} "
+              f"{receipt['digest'][:16]} {approvals}")
+        for approval in receipt["approvals"]:
+            counters.setdefault(approval["key_id"], []).append(approval["counter"])
+    gaps = 0
+    for device, values in sorted(counters.items()):
+        values.sort()
+        missing = sorted(set(range(1, values[-1] + 1)) - set(values))
+        if missing:
+            gaps += 1
+            print(f"GAP {names.get(device, device)}: counters {_ranges(missing)} "
+                  "were signed but are not in the log")
+    print(f"LOG size {size} root {root.hex()}: {len(entries)} entries, "
+          f"{gaps} devices with gaps")
+    return EXIT_OK
+
+
+def _ranges(values):
+    """[2, 3, 4, 7] -> "2-4,7" (values sorted)."""
+    parts = []
+    start = previous = values[0]
+    for value in values[1:] + [None]:
+        if value is not None and value == previous + 1:
+            previous = value
+            continue
+        parts.append(str(start) if start == previous else f"{start}-{previous}")
+        start = previous = value
+    return ",".join(parts)
 
 
 def command_policy_check(args):
@@ -527,6 +608,8 @@ def build_parser():
     accept.add_argument("--target", required=True)
     accept.add_argument("--receipt-out", type=Path,
                         help="with --policy: write the combined (quorum) receipt")
+    accept.add_argument("--log", type=Path,
+                        help="with --receipt-out: append it to this transparency log")
     add_trust_options(accept, policy=True)
     accept.set_defaults(handler=command_accept)
 
@@ -552,12 +635,37 @@ def build_parser():
     gate_check.add_argument("--target", required=True)
     gate_check.add_argument("--state", type=Path, required=True,
                             help="the target's gate state (JSON, created if missing)")
+    gate_check.add_argument("--log", type=Path, help="transparency log (a copy will do)")
+    gate_check.add_argument("--log-key", type=Path,
+                            help="the target's copy of the log's public key")
     gate_check.set_defaults(handler=command_gate_check)
     gate_status = gate_commands.add_parser("status", help="show the gate state")
     gate_status.add_argument("--state", type=Path, required=True)
     gate_status.add_argument("--target", required=True)
     gate_status.add_argument("--last", type=int, default=10, help="deployments to list")
     gate_status.set_defaults(handler=command_gate_status)
+
+    log_parser = commands.add_parser("log", help="transparency log of accepted approvals")
+    log_commands = log_parser.add_subparsers(dest="log_command", required=True)
+    log_init = log_commands.add_parser("init", help="create a log and its signing key")
+    log_init.add_argument("log", type=Path)
+    log_init.set_defaults(handler=command_log_init)
+    log_append = log_commands.add_parser("append", help="append a quorum receipt")
+    log_append.add_argument("log", type=Path)
+    log_append.add_argument("--receipt", type=Path, required=True)
+    log_append.add_argument("--policy", type=Path, required=True)
+    log_append.set_defaults(handler=command_log_append)
+    log_status = log_commands.add_parser("status", help="verify the log and its checkpoint")
+    log_status.add_argument("log", type=Path)
+    log_status.add_argument("--log-key", type=Path, required=True)
+    log_status.set_defaults(handler=command_log_status)
+    log_audit = log_commands.add_parser(
+        "audit", help="list every logged approval and counter gaps per device"
+    )
+    log_audit.add_argument("log", type=Path)
+    log_audit.add_argument("--log-key", type=Path, required=True)
+    log_audit.add_argument("--policy", type=Path, required=True)
+    log_audit.set_defaults(handler=command_log_audit)
 
     policy = commands.add_parser("policy", help="approval policies (M-of-N)")
     policy_commands = policy.add_subparsers(dest="policy_command", required=True)

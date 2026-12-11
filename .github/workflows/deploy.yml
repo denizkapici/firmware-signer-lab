@@ -1,7 +1,8 @@
 name: Deploy
 
 # Deploys a signed release to a target, only after the approvers' devices
-# approve it (M-of-N) and the target's own gate accepts the quorum receipt.
+# approve it (M-of-N), the approval is in the transparency log, and the
+# target's own gate accepts the quorum receipt.
 # It runs on a self-hosted runner labelled 'signer-lab' that has the
 # devices attached (or runs the Renode demo boards), started by hand from
 # Actions -> Deploy -> Run workflow. CI never runs it. Runner setup and the
@@ -55,7 +56,8 @@ jobs:
             echo "::error::Set SIGNER_LAB_HOME on the runner (docs/deployment-gate.md)."
             exit 1
           fi
-          for file in devices policy.json target-policy.json; do
+          for file in devices policy.json target-policy.json target-log.pub \
+              log/checkpoint.json; do
             if [ ! -f "$SIGNER_LAB_HOME/$file" ]; then
               echo "::error::Missing $SIGNER_LAB_HOME/$file."
               exit 1
@@ -83,7 +85,8 @@ jobs:
             --database "$SIGNER_LAB_HOME/approvals.sqlite3" \
             --policy "$SIGNER_LAB_HOME/policy.json" \
             --devices "$SIGNER_LAB_HOME/devices" \
-            --out "$RUNNER_TEMP/quorum.json" "$IMAGE"
+            --out "$RUNNER_TEMP/quorum.json" \
+            --log "$SIGNER_LAB_HOME/log" "$IMAGE"
 
       - name: Deploy through the target's gate
         run: |
@@ -91,6 +94,7 @@ jobs:
             --policy "$SIGNER_LAB_HOME/target-policy.json" \
             --state "$SIGNER_LAB_HOME/gate-$TARGET.json" \
             --receipt "$RUNNER_TEMP/quorum.json" \
+            --log "$SIGNER_LAB_HOME/log" --log-key "$SIGNER_LAB_HOME/target-log.pub" \
             "$IMAGE" "$SIGNER_LAB_HOME/deployed/$TARGET"
 
       - name: Keep the quorum receipt
