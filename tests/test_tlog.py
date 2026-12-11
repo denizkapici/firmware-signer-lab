@@ -1,10 +1,13 @@
 """Transparency log: RFC 9162 Merkle proofs, the log directory, the gate."""
 
 import json
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
-import helpers  # noqa: F401  (makes signer_lab importable)
+import helpers
+from signer_lab.gate import GateError, check_and_record, load_state
 from signer_lab.tlog import (
     LogError,
     TransparencyLog,
@@ -16,7 +19,7 @@ from signer_lab.tlog import (
     verify_consistency,
     verify_inclusion,
 )
-from test_gate import GateFixture
+from test_gate import NOW, GateFixture
 
 # The leaves of the Certificate Transparency test data (RFC 6962 reference
 # implementation) and the roots of their first 1..8 entries.
@@ -108,6 +111,106 @@ class LogDirectoryTests(GateFixture):
     def test_log_cannot_be_created_twice(self):
         with self.assertRaises(FileExistsError):
             TransparencyLog.create(self.root / "log")
+
+
+class GateWithLogTests(GateFixture):
+    def setUp(self):
+        super().setUp()
+        self.log = TransparencyLog.create(self.root / "log")
+        self.key = load_log_public_key(self.root / "log" / "log.pub")
+
+    def logged(self, counters, request_id):
+        path = self.receipt(counters, request_id=request_id)
+        self.log.append(json.loads(path.read_text()))
+        return path
+
+    def check(self, receipt, log=True):
+        return check_and_record(
+            self.file, receipt, policy=self.policy, target="production",
+            state_path=self.state, now=NOW,
+            log_dir=self.root / "log" if log else None,
+            log_public_key=self.key if log else None,
+        )
+
+    def test_logged_receipt_deploys_and_the_checkpoint_is_kept(self):
+        self.check(self.logged({"alice": 1, "bob": 1}, "1" * 32))
+        state = load_state(self.state, "production")
+        self.assertEqual(state["log"]["size"], 1)
+        self.check(self.logged({"alice": 2, "bob": 2}, "2" * 32))
+        self.assertEqual(load_state(self.state, "production")["log"]["size"], 2)
+
+    def test_receipt_not_in_the_log_is_refused(self):
+        self.logged({"alice": 1, "bob": 1}, "1" * 32)
+        with self.assertRaisesRegex(LogError, "not in the transparency log"):
+            self.check(self.receipt({"alice": 2, "bob": 2}, request_id="2" * 32))
+        self.assertFalse(self.state.exists())
+
+    def test_rewritten_log_is_refused(self):
+        self.check(self.logged({"alice": 1, "bob": 1}, "1" * 32))
+        # The log operator starts over without the first entry, and signs
+        # a valid checkpoint for the new log.
+        (self.root / "log" / "entries.jsonl").write_text("")
+        self.log._sign_checkpoint([])
+        receipt = self.logged({"alice": 2, "bob": 2}, "2" * 32)
+        with self.assertRaisesRegex(LogError, "not an extension"):
+            self.check(receipt)
+
+    def test_target_that_saw_the_log_needs_it(self):
+        self.check(self.logged({"alice": 1, "bob": 1}, "1" * 32))
+        with self.assertRaisesRegex(GateError, "give --log"):
+            self.check(self.logged({"alice": 2, "bob": 2}, "2" * 32), log=False)
+
+    def test_log_and_key_go_together(self):
+        with self.assertRaisesRegex(GateError, "both"):
+            check_and_record(self.file, self.receipt(), policy=self.policy,
+                             target="production", state_path=self.state, now=NOW,
+                             log_dir=self.root / "log")
+
+    def test_v013_state_is_upgraded(self):
+        self.state.write_text(json.dumps({
+            "version": 1, "target": "production", "counters": {}, "deployed": [],
+        }))
+        self.check(self.logged({"alice": 1, "bob": 1}, "1" * 32))
+        self.assertEqual(load_state(self.state, "production")["version"], 2)
+
+
+class LogCliTests(GateFixture):
+    def run_cli(self, *arguments):
+        return subprocess.run(
+            [sys.executable, "-m", "signer_lab", *map(str, arguments)],
+            capture_output=True, text=True, timeout=20,
+            env={"PYTHONPATH": str(helpers.ROOT / "host")},
+        )
+
+    def test_init_append_status_and_audit_with_a_gap(self):
+        log = self.root / "log"
+        policy = self.root / "policy.json"
+        policy.write_text(json.dumps(self.policy_document))
+        self.assertEqual(self.run_cli("log", "init", log).returncode, 0)
+        for counters, request_id in (({"alice": 1, "bob": 1}, "1" * 32),
+                                     ({"alice": 4, "bob": 2}, "2" * 32)):
+            result = self.run_cli("log", "append", log, "--policy", policy,
+                                  "--receipt", self.receipt(counters, request_id=request_id))
+            self.assertEqual(result.returncode, 0, result.stderr)
+        status = self.run_cli("log", "status", log, "--log-key", log / "log.pub")
+        self.assertIn("LOG size 2", status.stdout)
+        audit = self.run_cli("log", "audit", log, "--log-key", log / "log.pub",
+                             "--policy", policy)
+        self.assertEqual(audit.returncode, 0, audit.stderr)
+        self.assertIn("alice#4, bob#2", audit.stdout)
+        self.assertIn("GAP alice: counters 2-3 were signed but are not in the log",
+                      audit.stdout)
+        self.assertNotIn("GAP bob", audit.stdout)
+
+    def test_append_refuses_a_receipt_below_the_policy(self):
+        log = self.root / "log"
+        policy = self.root / "policy.json"
+        policy.write_text(json.dumps(self.policy_document))
+        self.run_cli("log", "init", log)
+        result = self.run_cli("log", "append", log, "--policy", policy,
+                              "--receipt", self.receipt({"alice": 1}))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("needs 2", result.stderr)
 
 
 if __name__ == "__main__":
