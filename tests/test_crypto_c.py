@@ -54,6 +54,12 @@ class CryptoTests(unittest.TestCase):
             ctypes.c_uint32,
         ]
         cls.sign.restype = ctypes.c_int
+        cls.attest = cls.library.signer_sign_attestation
+        cls.attest.argtypes = [
+            ctypes.POINTER(ctypes.c_uint8), ctypes.POINTER(ctypes.c_uint8),
+            ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint8), ctypes.c_uint32,
+        ]
+        cls.attest.restype = ctypes.c_int
         cls.code = cls.library.signer_confirmation_code
         cls.code.argtypes = [ctypes.c_char_p] * 4
         cls.code.restype = ctypes.c_int32
@@ -111,6 +117,38 @@ class CryptoTests(unittest.TestCase):
         result, signature = self.sign_fields(fields, 0xFFFFFFFE)
         self.assertEqual(result, 1)
         self.verify(signature, fields, 0xFFFFFFFE)
+
+    def attest_with(self, nonce, measurement, counter):
+        output = (ctypes.c_uint8 * 64)()
+        result = self.attest(output, (ctypes.c_uint8 * 32)(*SEED), nonce.encode("ascii"),
+                             (ctypes.c_uint8 * 32)(*measurement), counter)
+        return result, bytes(output)
+
+    def test_attestation_matches_python(self):
+        measurement = bytes(range(100, 132))
+        for counter in (0, 1, 10, 0xFFFFFFFE):
+            with self.subTest(counter=counter):
+                result, signature = self.attest_with("0123456789abcdef" * 2, measurement,
+                                                     counter)
+                self.assertEqual(result, 1)
+                line = f"ATTESTED {measurement.hex()} {counter} {signature.hex()}"
+                self.assertEqual(
+                    protocol.verify_attestation(line, "0123456789abcdef" * 2, PUBLIC_KEY),
+                    (measurement.hex(), counter),
+                )
+                with self.assertRaisesRegex(ValueError, "does not verify"):
+                    protocol.verify_attestation(line, "f" * 32, PUBLIC_KEY)
+
+    def test_attestation_needs_a_valid_nonce(self):
+        for nonce in ("A" * 32, "a" * 31, "a" * 33, "g" * 32):
+            with self.subTest(nonce=nonce):
+                self.assertEqual(self.attest_with(nonce, bytes(32), 1)[0], 0)
+
+    def test_attestation_is_not_an_approval(self):
+        # Domain separation: an attestation can never pass as a V3 approval.
+        _, signature = self.attest_with("a" * 32, bytes(32), 5)
+        with self.assertRaises(InvalidSignature):
+            self.verify(signature, FIELDS, 5)
 
     def code_for(self, fields):
         return self.code(*(field.encode("ascii") for field in fields))

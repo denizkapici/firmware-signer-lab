@@ -17,7 +17,9 @@ from .protocol import (
     approval_lines,
     check_response,
     confirmation_code,
+    firmware_measurement,
     sha256_file,
+    verify_attestation,
 )
 from .receipt import (
     load_device_receipts,
@@ -93,6 +95,24 @@ def command_enroll(args):
     print(f"ENROLLED {key_id(public_key)}")
     print(f"Public key saved: {args.key_out}")
     print("Check this key ID against the device before trusting it.")
+    return EXIT_OK
+
+
+def command_attest(args):
+    """Ask the device which secure element firmware it runs (v0.15)."""
+    key = trusted_key(args)
+    nonce = secrets.token_hex(16)
+    line = query(args.port, f"ATTEST {nonce}", args.timeout).rstrip("\r\n")
+    measurement, counter = verify_attestation(line, nonce, key)
+    print(f"ATTESTED {measurement} counter={counter}")
+    print(f"Signed by {key_id(key)} for nonce {nonce}.")
+    if args.expect_image is None:
+        return EXIT_OK
+    expected = firmware_measurement(args.expect_image.read_bytes())
+    if measurement != expected:
+        print(f"MISMATCH: {args.expect_image} measures {expected}")
+        return EXIT_NOT_APPROVED
+    print(f"MATCHES {args.expect_image}")
     return EXIT_OK
 
 
@@ -574,6 +594,16 @@ def build_parser():
     enroll.add_argument("--key-out", type=Path, required=True)
     enroll.add_argument("--timeout", type=positive_finite, default=10.0)
     enroll.set_defaults(handler=command_enroll)
+
+    attest = commands.add_parser(
+        "attest", help="which secure element firmware does the device run? (signed)"
+    )
+    attest.add_argument("--port", required=True, help="serial/PTY path, e.g. /tmp/signer-uart")
+    attest.add_argument("--timeout", type=positive_finite, default=10.0)
+    attest.add_argument("--expect-image", type=Path,
+                        help="secure element firmware (.bin) it must be running")
+    add_trust_options(attest)
+    attest.set_defaults(handler=command_attest)
 
     request = commands.add_parser(
         "request", help="create an operation (print it, register it, write it)"

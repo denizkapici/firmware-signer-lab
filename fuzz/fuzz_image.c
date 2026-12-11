@@ -63,7 +63,8 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     memset(&info, 0xA5, sizeof(info));
     enum image_status status = image_verify(slot, slot_address, slot_size, key, &info);
 
-    FUZZ_CHECK(status >= IMAGE_OK && status <= IMAGE_TOO_OLD, "status %d", (int)status);
+    FUZZ_CHECK(status == IMAGE_OK || (status >= IMAGE_EMPTY && status <= IMAGE_TOO_OLD),
+               "status %d", (int)status);
     FUZZ_CHECK(strcmp(image_status_name(status), "UNKNOWN") != 0, "unnamed status");
 
     if (status == IMAGE_OK) {

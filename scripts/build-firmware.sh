@@ -142,6 +142,7 @@ compile "$BUILD/se" \
     firmware/startup.s \
     firmware/se/main.c \
     firmware/se/se_protocol.c \
+    firmware/se/measure.c \
     firmware/se/encoder.c \
     firmware/se/pin_store.c \
     firmware/se/ui.c \

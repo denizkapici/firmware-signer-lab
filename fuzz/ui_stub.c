@@ -10,6 +10,15 @@
 #include "platform.h"
 #include "ui.h"
 
+/* The secure element's firmware measurement: on the host there is no
+ * firmware image in flash to hash. */
+void se_firmware_measurement(uint8_t measurement[32])
+{
+    for (uint32_t i = 0u; i < 32u; ++i) {
+        measurement[i] = (uint8_t)(0xA0u + i);
+    }
+}
+
 int fuzz_ui_locked;
 int fuzz_ui_fail;
 uint32_t fuzz_ui_code;

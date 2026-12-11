@@ -107,6 +107,43 @@ def confirmation_code(request_id, digest, target, expires_at):
     return f"{int.from_bytes(digest_bytes[:4], 'big') % 10000:04d}"
 
 
+ATTEST_PROTOCOL = "SIGNER-LAB-ATTEST-V1"
+NONCE_PATTERN = re.compile(r"[0-9a-f]{32}")
+MEASUREMENT_PATTERN = re.compile(r"[0-9a-f]{64}")
+ATTESTED_PATTERN = re.compile(r"ATTESTED ([0-9a-f]{64}) (0|[1-9][0-9]{0,9}) ([0-9a-f]{128})")
+
+
+def firmware_measurement(image):
+    """BLAKE2b-256 of a secure element firmware image (its .bin file), as
+    the secure element measures itself (firmware/se/measure.c)."""
+    return hashlib.blake2b(image, digest_size=32).hexdigest()
+
+
+def attestation_message(nonce, measurement, counter):
+    if not NONCE_PATTERN.fullmatch(nonce) or not MEASUREMENT_PATTERN.fullmatch(measurement):
+        raise ValueError("Invalid nonce or measurement.")
+    return f"{ATTEST_PROTOCOL} {nonce} {measurement} {counter}".encode("ascii")
+
+
+def verify_attestation(line, nonce, trusted_key):
+    """Parse an ATTESTED line for `nonce` and verify its signature with the
+    enrolled key. Returns (measurement hex, counter)."""
+    match = ATTESTED_PATTERN.fullmatch(line.strip())
+    if match is None:
+        raise ValueError(f"Unexpected answer to ATTEST: {line.strip()!r}")
+    measurement, counter, signature = match.group(1), int(match.group(2)), match.group(3)
+    if counter > MAX_COUNTER:
+        raise ValueError("Attested counter out of range.")
+    try:
+        Ed25519PublicKey.from_public_bytes(trusted_key).verify(
+            bytes.fromhex(signature), attestation_message(nonce, measurement, counter)
+        )
+    except InvalidSignature as error:
+        raise ValueError("Attestation signature does not verify with the enrolled key.") \
+            from error
+    return measurement, counter
+
+
 def approval_message(request_id, digest, target, expires_at, counter):
     """Exact bytes signed by the firmware (no newline, no terminator)."""
     fields = encoded_fields(request_id, digest, target, expires_at)

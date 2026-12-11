@@ -130,6 +130,30 @@ static void info(struct output *out)
     }
 }
 
+/* Which firmware runs here, signed with the device key (v0.15). */
+static void attest(struct output *out, const char *nonce)
+{
+    uint8_t measurement[32];
+    uint8_t signature[64];
+    uint32_t counter = counter_value();
+
+    if (!keystore_ready()) {
+        put(out, "ERR NO_KEY");
+        return;
+    }
+    se_firmware_measurement(measurement);
+    if (!signer_sign_attestation(signature, keystore_seed(), nonce, measurement, counter)) {
+        put(out, "ERR INVALID_REQUEST");
+        return;
+    }
+    put(out, "ATTESTED ");
+    put_hex(out, measurement, 32u);
+    put(out, " ");
+    put_u32(out, counter);
+    put(out, " ");
+    put_hex(out, signature, 64u);
+}
+
 static void copy_text(char *output, const char *text)
 {
     while ((*output++ = *text++) != '\0') {
@@ -279,6 +303,8 @@ void se_handle(const char *line, char *reply, uint32_t reply_size, uint32_t now)
         }
     } else if (count == 1u && text_equal(fields[0], "CANCEL")) {
         cancel(&out, now);
+    } else if (count == 2u && text_equal(fields[0], "ATTEST")) {
+        attest(&out, fields[1]);
     } else {
         put(&out, "ERR UNKNOWN_COMMAND");
     }

@@ -32,6 +32,12 @@ uint32_t se_counter(void);
 const char *se_request(const char *request_id, const char *digest, const char *target,
                        const char *expires_at);
 
+/* Forwards "ATTEST <nonce>" (32 lowercase hex, checked by the caller) and
+ * copies the secure element's well-formed "ATTESTED ..." line to `out`
+ * (at least 220 bytes). The host verifies it with the enrolled key: this
+ * MCU is not trusted to. Returns 0 (and an error name in `out`) otherwise. */
+int se_attest(const char *nonce, char *out, uint32_t out_size);
+
 enum se_outcome {
     SE_WAITING = 0,     /* nothing yet */
     SE_APPROVED,        /* *counter and signature are set and checked */

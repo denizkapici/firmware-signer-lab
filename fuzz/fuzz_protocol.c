@@ -278,7 +278,7 @@ static void check_secure_element_shows(const char *fields)
 static void check_line(const char *line)
 {
     static const char *const known[] = {
-        "PONG", "READY", "WAITING_APPROVAL", "OK", "PUBKEY",
+        "PONG", "READY", "WAITING_APPROVAL", "OK", "PUBKEY", "ATTESTED",
         "COUNTER", "PENDING3", "APPROVED3", "REJECTED3", "CANCELLED3", "TIMEOUT3", "ERR",
         "FWINFO", "FWREADY", "FWOK", "FWSTAGED", "FWABORTED", "REBOOTING",
         "INFO", "WARN",

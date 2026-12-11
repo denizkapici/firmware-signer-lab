@@ -65,6 +65,7 @@ signer MCU is the only client; see `firmware/se/se_protocol.h`.
 | `INFO` | `SE <GENERATED\|LOADED\|CORRUPT\|FAILED> <counter> <public key hex \| ->` |
 | `REQUEST <request_id> <digest> <target> <expires_at>` | `PENDING`: the request and four codes are on the display. Refused with `ERR LOCKED` (PIN not entered), `ERR BUSY`, `ERR NO_KEY`, `ERR INVALID_REQUEST` or `ERR UI_FAILURE` (the display cannot show it). |
 | `CANCEL` | `CANCELLED`, or `ERR NOT_PENDING` (also when the outcome was already sent) |
+| `ATTEST <nonce>` | `ATTESTED <measurement> <counter> <signature>` (v0.15, see [Attestation](#attestation)), or `ERR NO_KEY` |
 | anything else | `ERR UNKNOWN_COMMAND` or `ERR TOO_LONG` |
 
 After `PENDING`, exactly one of these follows, without being asked:
@@ -112,6 +113,44 @@ A `SIG` is accepted only if it is well formed, its counter is larger than
 the last one seen, and the signature verifies over exactly the fields the
 signer MCU sent; otherwise the host gets `ERR SECURE_ELEMENT_FAILURE`.
 
+## Attestation
+
+Since v0.15 the host can ask which firmware the secure element runs:
+
+```
+$ signer-lab attest --port /dev/ttyACM0 --public-key-file device.hex \
+      --expect-image firmware/build/secure-element.bin
+ATTESTED 1c2fc1ba…6e54 counter=0
+Signed by 3f2a… for nonce 5d0e….
+MATCHES firmware/build/secure-element.bin
+```
+
+1. The host picks a random 128-bit nonce and sends `ATTEST <nonce>`. The
+   signer MCU forwards it (`ERR BUSY` while an approval or an update is
+   in progress).
+2. The secure element measures its own firmware: BLAKE2b-256 over its
+   flash from `0x08000000` to the end of the initial values of `.data`,
+   which are exactly the bytes of `secure-element.bin`
+   (`firmware/se/measure.c`).
+3. It signs `SIGNER-LAB-ATTEST-V1 <nonce> <measurement> <counter>` with
+   the device key and answers `ATTESTED <measurement> <counter>
+   <signature>`. The counter is the current one; attesting does not use
+   up a counter value. The prefix keeps an attestation from ever being
+   read as an approval (`SIGNER-LAB-V3 …`).
+4. The signer MCU checks the shape of the reply and passes it on; the
+   host verifies the signature with the enrolled key and the nonce it
+   chose (no replay of an old answer), and with `--expect-image` compares
+   the measurement with the BLAKE2b-256 of a release file. A different
+   image exits with status 2 (`MISMATCH`).
+
+What it shows: the device that holds the enrolled key says, now, that it
+runs this image. What it does not show: a secure element whose firmware
+was replaced by someone who could also read the key could sign any
+measurement it likes. The measurement is made by the code being measured;
+a real design measures in immutable boot code (DICE, a boot ROM) with a
+key derived from the measurement. That belongs to the hardware track.
+See also threat T16 in [threat-model.md](threat-model.md).
+
 ## Tests
 
 - Renode: all suites run both machines, connected through a UART hub
@@ -122,6 +161,9 @@ signer MCU sent; otherwise the host gets `ERR SECURE_ELEMENT_FAILURE`.
   signer MCU's flash never holds key or counter; a secure element reset
   does not reuse a counter value. Key and counter tests now inspect and
   prepare the secure element's flash, and power-cycle both chips.
+  Since v0.15 *Attestation Should Name The Secure Element Firmware*
+  attests through the host CLI: the measurement matches
+  `secure-element.bin` and does not match another image.
 - Fuzzing: `fuzz_protocol` runs the real secure element behind the link
   and can take the link down (`0xFA`); `fuzz_secure_element` sends
   arbitrary requests to the secure element (no `SIG` unless the person

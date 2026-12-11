@@ -37,9 +37,14 @@ struct image_header {
     uint8_t signature[64];
 };
 
+/*
+ * Fault hardening (v0.15): IMAGE_OK is not 0 but a value with many bits
+ * set in both halves, so a skipped instruction or a zeroed register does
+ * not turn a failed check into "OK". See docs/fault-injection.md.
+ */
 enum image_status {
-    IMAGE_OK = 0,
-    IMAGE_EMPTY,          /* slot erased */
+    IMAGE_OK = 0x3CA55AC3,
+    IMAGE_EMPTY = 1,      /* slot erased */
     IMAGE_BAD_HEADER,     /* magic, header version or reserved bytes */
     IMAGE_BAD_SIZE,       /* zero, unaligned or larger than the slot */
     IMAGE_BAD_SIGNATURE,
@@ -52,7 +57,12 @@ struct image_info {
     uint32_t size;
     uint32_t stack_pointer;
     uint32_t entry;           /* reset handler address (Thumb bit set) */
+    uint32_t seal;            /* IMAGE_SEAL ^ entry, set only on IMAGE_OK */
 };
+
+/* The bootloader starts an image only if its info carries this seal, which
+ * image_verify() writes last, after every check passed. */
+#define IMAGE_SEAL 0xA5C33CA5u
 
 /*
  * Checks the image at `slot` (mapped at run-time address `slot_address`,

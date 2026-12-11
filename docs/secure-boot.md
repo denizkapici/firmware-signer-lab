@@ -81,6 +81,12 @@ neither can be changed without invalidating the image.
 | Version not below the anti-rollback minimum | `BOOT SLOT <X> TOO_OLD version=<n>` |
 | All passed | `BOOT SLOT <X> OK version=<n>` |
 
+Since v0.15 these checks are hardened against skipped instructions
+(glitching): `IMAGE_OK` is not 0, the signature result is checked twice,
+and only a slot that passed everything carries a seal that
+`start_application` checks twice before the jump
+([fault-injection.md](fault-injection.md)).
+
 ## Boot state and boot order
 
 The boot state is a log of 16-byte records in sectors 7 and 8, written by

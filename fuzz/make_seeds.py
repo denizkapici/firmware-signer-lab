@@ -55,7 +55,8 @@ def protocol_seeds():
     return {
         "commands": b"".join(line(c) for c in (
             "PING", "STATUS", "PUBKEY", "COUNTER", "BUTTON", "LED ON", "LED OFF",
-            "FWINFO", "CANCEL", "FWEND", "FWABORT", "NOPE")),
+            "FWINFO", "CANCEL", "FWEND", "FWABORT", "NOPE",
+            "ATTEST " + "0" * 32, "ATTEST xyz", "ATTEST " + "A" * 32)),
         "approve": REQUEST + press,
         "approve-twice": REQUEST + press + REQUEST + WAIT_25MS + press,
         "wrong-code": REQUEST + WRONG_CODE + REQUEST + press,
@@ -128,6 +129,7 @@ def secure_element_seeds():
         "INFO", f"REQUEST {fields}", "!OK", f"REQUEST {fields}", f"REQUEST {fields}",
         "!WRONG", f"REQUEST {fields}", "CANCEL", "CANCEL", f"REQUEST {fields}", "!WAIT",
         "!LOCK", f"REQUEST {fields}", "!LOCK", f"SIGN {fields}", "REQUEST x y z 1",
+        "ATTEST " + "0123456789abcdef" * 2, "ATTEST " + "G" * 32, "ATTEST",
         "REQUEST", f"REQUEST {fields} extra", "!OK", "BOGUS", "INFO extra", "", "S" * 250,
     ]).encode()
     key, sig = "ab" * 32, "cd" * 64

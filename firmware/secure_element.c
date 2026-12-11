@@ -8,6 +8,8 @@
 #define INFO_ATTEMPTS   5u
 /* REQUEST and CANCEL are answered at once (the outcome comes later). */
 #define REPLY_TIMEOUT_MS 1000u
+/* Hashing its firmware and signing take the secure element longer. */
+#define ATTEST_TIMEOUT_MS 3000u
 #define COUNTER_LIMIT   0xFFFFFFFEu
 
 static int present;
@@ -163,6 +165,59 @@ static uint32_t append(char *out, uint32_t length, const char *text)
         out[length++] = *text++;
     }
     return length;
+}
+
+static int lower_hex_text(const char *text, uint32_t length)
+{
+    for (uint32_t i = 0u; i < length; ++i) {
+        char c = text[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int se_attest(const char *nonce, char *out, uint32_t out_size)
+{
+    char request[48];
+    char reply[SE_LINK_LINE_MAX + 1u];
+    uint32_t length;
+
+    if (out_size < 220u) {
+        return 0;
+    }
+    if (!se_ready()) {
+        (void)append(out, 0u, "NO_KEY");
+        out[6] = '\0';
+        return 0;
+    }
+    length = append(request, 0u, "ATTEST ");
+    length = append(request, length, nonce);
+    request[length] = '\0';
+    if (!se_link_exchange(request, reply, sizeof(reply), ATTEST_TIMEOUT_MS)) {
+        length = append(out, 0u, "SECURE_ELEMENT_FAILURE");
+        out[length] = '\0';
+        return 0;
+    }
+    /* "ATTESTED " 64 hex " " counter " " 128 hex */
+    if (starts_with(reply, "ATTESTED ") && lower_hex_text(reply + 9, 64u) &&
+        reply[73] == ' ') {
+        uint32_t digits = 0u;
+
+        while (reply[74u + digits] >= '0' && reply[74u + digits] <= '9' && digits < 10u) {
+            ++digits;
+        }
+        if (digits != 0u && reply[74u + digits] == ' ' &&
+            lower_hex_text(reply + 75u + digits, 128u) && reply[203u + digits] == '\0') {
+            length = append(out, 0u, reply);
+            out[length] = '\0';
+            return 1;
+        }
+    }
+    length = append(out, 0u, "SECURE_ELEMENT_FAILURE");
+    out[length] = '\0';
+    return 0;
 }
 
 const char *se_request(const char *request_id, const char *digest, const char *target,

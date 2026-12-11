@@ -89,6 +89,29 @@ static void handle_command(const char *command, uint32_t now)
         return;
     }
 
+    if (text_starts_with(command, "ATTEST ")) {
+        char reply[224];
+        const char *nonce = command + 7;
+        uint32_t nonce_length = 0u;
+
+        while (nonce[nonce_length] != '\0') {
+            ++nonce_length;
+        }
+        if (approval_is_pending() || update_in_progress()) {
+            uart_write("ERR BUSY\r\n");
+        } else if (nonce_length != 32u || !se_attest(nonce, reply, sizeof(reply))) {
+            uart_write(nonce_length != 32u ? "ERR INVALID_REQUEST" : "ERR ");
+            if (nonce_length == 32u) {
+                uart_write(reply);
+            }
+            uart_write("\r\n");
+        } else {
+            uart_write(reply);
+            uart_write("\r\n");
+        }
+        return;
+    }
+
     if (text_equal(command, "COUNTER")) {
         uart_write("COUNTER ");
         uart_write_u32(se_counter());

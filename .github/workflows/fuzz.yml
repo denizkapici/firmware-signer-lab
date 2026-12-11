@@ -1,7 +1,8 @@
 name: Fuzz
 
 # Longer fuzzing than the 60 s per target in every CI run: weekly, and on
-# demand from the Actions tab (with a chosen duration).
+# demand from the Actions tab (with a chosen duration). The bootloader's
+# instruction-skip fault campaign (about 10 minutes) runs here too.
 
 on:
   schedule:
@@ -59,4 +60,46 @@ jobs:
           path: |
             fuzz/build/crashes/
             fuzz/build/corpus/
+          if-no-files-found: ignore
+
+  fault-campaign:
+    name: Instruction-skip fault campaign (bootloader)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install ARM toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-none-eabi binutils-arm-none-eabi python3-venv
+
+      - name: Install minisign (pinned upstream release)
+        run: |
+          ./scripts/install-minisign.sh "$RUNNER_TEMP/bin"
+          printf '%s\n' "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Build and sign firmware
+        run: ./scripts/build-firmware.sh
+
+      - name: Install Renode (pinned portable release)
+        run: ./scripts/install-renode.sh "$RUNNER_TEMP/renode"
+
+      - name: Skip every decision instruction once
+        run: |
+          python3 scripts/fault-campaign.py "$RUNNER_TEMP/renode/renode" \
+            --out fault-report.txt
+          tail -n 1 fault-report.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the fault report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fault-report
+          path: fault-report.txt
           if-no-files-found: ignore

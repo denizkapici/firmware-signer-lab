@@ -20,13 +20,14 @@ CODE = SLOT + fw.HEADER_SIZE
 # Minimal "application": initial SP at the top of RAM, entry inside the image.
 APPLICATION = struct.pack("<II", 0x20020000, CODE + 0x41) + bytes(range(256)) * 4
 
-STATUS = {0: "OK", 1: "EMPTY", 2: "BAD_HEADER", 3: "BAD_SIZE",
+STATUS = {0x3CA55AC3: "OK", 1: "EMPTY", 2: "BAD_HEADER", 3: "BAD_SIZE",
           4: "BAD_SIGNATURE", 5: "BAD_VECTORS"}
+IMAGE_SEAL = 0xA5C33CA5
 
 
 class ImageInfo(ctypes.Structure):
     _fields_ = [(name, ctypes.c_uint32)
-                for name in ("version", "size", "stack_pointer", "entry")]
+                for name in ("version", "size", "stack_pointer", "entry", "seal")]
 
 
 def application(stack_pointer=0x20020000, entry=CODE + 0x41):
@@ -82,6 +83,14 @@ class FirmwareImageTests(unittest.TestCase):
         self.assertEqual((c_info.version, c_info.size, c_info.stack_pointer, c_info.entry),
                          (info.version, info.size, info.stack_pointer, info.entry))
         self.assertEqual(info.version, 7)
+        self.assertEqual(c_info.seal, IMAGE_SEAL ^ c_info.entry)
+
+    def test_rejected_image_gets_no_seal(self):
+        image = bytearray(fw.build_image(APPLICATION, 7, self.private))
+        image[fw.SIGNED_HEADER + 5] ^= 1
+        status, c_info = self.c_verify(bytes(image))
+        self.assertEqual(status, "BAD_SIGNATURE")
+        self.assertEqual(c_info.seal, 0)
 
     def test_layout(self):
         image = fw.build_image(APPLICATION, 3, self.private)

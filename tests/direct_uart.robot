@@ -166,6 +166,24 @@ Advance Until Pending
     END
     Fail    Host client did not receive PENDING3.
 
+Run CLI With Device
+    [Documentation]    Runs the host CLI against the simulated device.
+    [Arguments]    @{arguments}
+    ${process}=    Start Process
+    ...    %{SIGNER_HOST_PYTHON=python3}    -m    signer_lab    @{arguments}
+    ...    env:PYTHONPATH=${HOST_DIR}
+    ...    stdout=${PTY_DIR}/cli.stdout    stderr=${PTY_DIR}/cli.stderr
+    FOR    ${index}    IN RANGE    200
+        Execute Command    emulation RunFor "0.020"
+        ${running}=    Is Process Running    ${process}
+        IF    not ${running}    BREAK
+        Sleep    20 milliseconds
+    END
+    ${result}=    Wait For Process    ${process}    timeout=5 seconds    on_timeout=kill
+    Log    ${result.stdout}
+    Log    ${result.stderr}
+    RETURN    ${result}
+
 Cleanup Direct UART
     Run Keyword And Continue On Failure    Terminate All Processes    kill=True
     Run Keyword And Continue On Failure    Test Teardown
@@ -285,3 +303,17 @@ Unconfirmed New Firmware Should Be Rolled Back And Reported
     Should Contain    ${result.stderr}    ROLLBACK B
     ${result}=    Run Signer CLI While Emulating    firmware    info    --port    ${PTY_DIR}/uart
     Should Contain    ${result.stdout}    slot=A version=1 min=1 pending=none
+
+Attestation Should Name The Secure Element Firmware
+    # The secure element hashes its own flash and signs the hash with the
+    # device key; the host checks it against the firmware file.
+    ${good}=    Run CLI With Device    attest    --port    ${PTY_DIR}/uart
+    ...    --public-key-file    ${PTY_DIR}/device.hex
+    ...    --expect-image    ${CURDIR}/../firmware/build/secure-element.bin
+    Should Be Equal As Integers    ${good.rc}    0    ${good.stderr}
+    Should Contain    ${good.stdout}    MATCHES
+    ${other}=    Run CLI With Device    attest    --port    ${PTY_DIR}/uart
+    ...    --public-key-file    ${PTY_DIR}/device.hex
+    ...    --expect-image    ${CURDIR}/../firmware/build/signer.bin
+    Should Be Equal As Integers    ${other.rc}    2
+    Should Contain    ${other.stdout}    MISMATCH

@@ -197,10 +197,24 @@ Renode and CI. Threat numbers refer to [threat-model.md](threat-model.md).
   up to 33 entries.
 - Not yet: comparing checkpoints between targets (split views).
 
+## 4h. Attestation and fault injection — done (v0.15) (T16, T12)
+
+- `ATTEST <nonce>`: the secure element measures its own firmware
+  (BLAKE2b-256 of `secure-element.bin`) and signs the measurement, the
+  nonce and its counter with the device key; `signer-lab attest
+  --expect-image` verifies it and compares it with a release file
+  ([secure-element.md](secure-element.md#attestation)).
+- `scripts/fault-campaign.py` skips each instruction of the bootloader's
+  decision code in Renode, one case per fresh board
+  ([fault-injection.md](fault-injection.md)). It found a single-skip
+  bypass in `image_verify`; the bootloader now uses a non-zero OK status,
+  a double check of the signature result and a seal checked twice before
+  the jump. No single skip bypasses it. Runs weekly in the Fuzz workflow.
+- Not yet: measurement by immutable boot code (DICE), and the secure
+  element's approval decision in the campaign.
+
 ## Plan (one version per step)
 
-- **v0.15 Attestation and fault injection:** the secure element signs
-  boot measurements; Renode instruction-skip tests and hardened checks.
 - **v0.16 Key backup:** Shamir split of the secure element seed and a
   recovery procedure.
 - **v0.17 Formal verification:** TLA+ model of the approval protocol and

@@ -89,6 +89,12 @@ static void halt(void)
 __attribute__((noreturn))
 static void start_application(const struct image_info *info, uint32_t vectors)
 {
+    /* Fault hardening: start only an image that image_verify() sealed. The
+     * seal is checked twice, by different instructions, so skipping one
+     * comparison (or the caller's) is not enough. */
+    if (info->seal != (IMAGE_SEAL ^ info->entry)) {
+        halt();
+    }
     /* Let the last character leave the shift register: the application
      * reconfigures the UART first thing. */
     while ((UART4_SR & USART_SR_TC) == 0u) {
@@ -99,6 +105,9 @@ static void start_application(const struct image_info *info, uint32_t vectors)
      * trial is rolled back. The application reconfigures it identically. */
     watchdog_init();
 
+    if (info->seal != (IMAGE_SEAL ^ info->entry)) {
+        halt();
+    }
     SCB_VTOR = vectors;
     __asm volatile ("dsb\n\tisb" ::: "memory");
     __asm volatile (
@@ -112,12 +121,16 @@ static void start_application(const struct image_info *info, uint32_t vectors)
 static enum image_status check_slot(uint32_t slot, uint32_t min_version,
                                     struct image_info *info)
 {
-    enum image_status status = image_verify(
-        (const uint8_t *)slot_address(slot), slot_address(slot), SLOT_SIZE,
-        firmware_public_key, info);
+    enum image_status status;
 
+    info->seal = 0u;    /* no seal left over from the other slot */
+    status = image_verify((const uint8_t *)slot_address(slot), slot_address(slot),
+                          SLOT_SIZE, firmware_public_key, info);
     if (status == IMAGE_OK && info->version < min_version) {
         status = IMAGE_TOO_OLD;
+    }
+    if (status != IMAGE_OK) {
+        info->seal = 0u;    /* signed but too old: not startable either */
     }
 
     const char name[2] = { slot_name(slot), '\0' };
@@ -146,7 +159,7 @@ static void report(const char *event, uint32_t slot)
 int main(void)
 {
     struct boot_state state;
-    struct image_info info;
+    struct image_info info = { 0 };
 
     uart_init_polled();
     put("BOOT signer-lab bootloader\r\n");
