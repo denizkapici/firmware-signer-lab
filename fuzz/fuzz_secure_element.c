@@ -166,7 +166,7 @@ static void check_sig(const char *fields, const char *reply, uint32_t *highest)
 static void check_reply(const char *reply, size_t size)
 {
     static const char *const known[] = {
-        "SE ", "PENDING", "CANCELLED", "SIG ", "REJECTED", "TIMEOUT", "ERR ",
+        "SE ", "PENDING", "CANCELLED", "SIG ", "REJECTED", "TIMEOUT", "ERR ", "ATTESTED ",
     };
     size_t length = strnlen(reply, size);
     int found = 0;

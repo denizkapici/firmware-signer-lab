@@ -43,6 +43,23 @@ int signer_sign_approval(
     uint32_t counter
 );
 
+/* Attestation (v0.15): signs, with the device key,
+ *
+ *   "SIGNER-LAB-ATTEST-V1 <nonce> <measurement hex> <counter>"
+ *
+ * nonce: 32 lowercase hex characters from the verifier; measurement: the
+ * BLAKE2b-256 of the secure element's firmware; counter: the last approval
+ * counter (canonical decimal, 0 before the first approval). The prefix
+ * keeps these signatures apart from approvals. Returns 1, or 0 for an
+ * invalid nonce. */
+int signer_sign_attestation(
+    uint8_t signature[SIGNER_SIGNATURE_LENGTH],
+    const uint8_t private_seed[32],
+    const char *nonce,
+    const uint8_t measurement[32],
+    uint32_t counter
+);
+
 /* The confirmation code for a request: 0..9999, or -1 for invalid fields.
  *
  *   SHA-512("SIGNER-LAB-CODE-V1 <request_id> <digest> <target> <expires_at>")

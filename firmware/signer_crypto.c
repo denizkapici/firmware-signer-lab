@@ -145,6 +145,57 @@ int signer_sign_approval(
     return 1;
 }
 
+int signer_sign_attestation(
+    uint8_t signature[64],
+    const uint8_t private_seed[32],
+    const char *nonce,
+    const uint8_t measurement[32],
+    uint32_t counter)
+{
+    static const char prefix[] = "SIGNER-LAB-ATTEST-V1 ";
+    static const char hex[] = "0123456789abcdef";
+    /* At most 21 + 32 + 1 + 64 + 1 + 10 = 129 bytes. */
+    uint8_t message[132];
+    size_t position = 0u;
+    char digits[10];
+    size_t digit_count = 0u;
+    uint8_t seed[32];
+    uint8_t secret_key[64];
+    uint8_t public_key[32];
+
+    if (signature == NULL || private_seed == NULL || nonce == NULL ||
+        measurement == NULL || !lower_hex(nonce, 32u) || nonce[32] != '\0') {
+        return 0;
+    }
+    for (size_t i = 0u; i < sizeof(prefix) - 1u; ++i) {
+        message[position++] = (uint8_t)prefix[i];
+    }
+    for (size_t i = 0u; i < 32u; ++i) {
+        message[position++] = (uint8_t)nonce[i];
+    }
+    message[position++] = (uint8_t)' ';
+    for (size_t i = 0u; i < 32u; ++i) {
+        message[position++] = (uint8_t)hex[measurement[i] >> 4];
+        message[position++] = (uint8_t)hex[measurement[i] & 15u];
+    }
+    message[position++] = (uint8_t)' ';
+    do {
+        digits[digit_count++] = (char)('0' + counter % 10u);
+        counter /= 10u;
+    } while (counter != 0u);
+    while (digit_count != 0u) {
+        message[position++] = (uint8_t)digits[--digit_count];
+    }
+
+    for (size_t i = 0u; i < sizeof(seed); ++i) {
+        seed[i] = private_seed[i];
+    }
+    crypto_ed25519_key_pair(secret_key, public_key, seed);
+    crypto_ed25519_sign(signature, secret_key, message, position);
+    crypto_wipe(secret_key, sizeof(secret_key));
+    return 1;
+}
+
 int32_t signer_confirmation_code(
     const char *request_id,
     const char *digest,

@@ -26,6 +26,11 @@
  *   CANCEL
  *     -> CANCELLED, or ERR NOT_PENDING (also when the outcome was already
  *        sent: the signer MCU takes that one)
+ *   ATTEST <nonce: 32 lowercase hex>
+ *     -> ATTESTED <measurement hex> <counter> <signature hex>: the device
+ *        key signs "SIGNER-LAB-ATTEST-V1 <nonce> <measurement> <counter>",
+ *        the measurement being the BLAKE2b-256 of this firmware as it is
+ *        in flash (see se_firmware_measurement); also while locked
  *   anything else, or a failure
  *     -> ERR <INVALID_REQUEST|NO_KEY|LOCKED|BUSY|UI_FAILURE|NOT_PENDING|
  *             UNKNOWN_COMMAND|TOO_LONG>
@@ -40,6 +45,10 @@
 
 #define SE_LINE_MAX  200u   /* request line, without the line break */
 #define SE_REPLY_MAX 220u   /* reply line, without the line break */
+
+/* BLAKE2b-256 of the secure element's firmware image in flash
+ * (firmware/se/measure.c). */
+void se_firmware_measurement(uint8_t measurement[32]);
 
 /* Records the key store state found at start (for INFO). */
 void se_protocol_init(enum keystore_state state, int generated);
