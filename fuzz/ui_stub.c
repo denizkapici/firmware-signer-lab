@@ -20,6 +20,7 @@ void se_firmware_measurement(uint8_t measurement[32])
 }
 
 int fuzz_ui_locked;
+int fuzz_ui_busy;       /* in the menu, a backup or a restore */
 int fuzz_ui_fail;
 uint32_t fuzz_ui_code;
 char fuzz_ui_shown[3][65];
@@ -30,6 +31,8 @@ static uint32_t started;
 void fuzz_reset_ui(void)
 {
     fuzz_ui_locked = 0;
+    fuzz_ui_busy = 0;
+    fuzz_ui_restore_result = -1;
     fuzz_ui_fail = 0;
     fuzz_ui_code = 0u;
     approving = 0;
@@ -53,6 +56,26 @@ int fuzz_ui_choose(int correct)
 int ui_unlocked(void)
 {
     return !fuzz_ui_locked && !approving;
+}
+
+int ui_idle(void)
+{
+    return ui_unlocked() && !fuzz_ui_busy;
+}
+
+/* !RESTORE in fuzz_secure_element: the person typed shares that give
+ * fuzz_ui_restored and chose SAVE. */
+uint8_t fuzz_ui_restored[32];
+int fuzz_ui_restore_result = -1;    /* what ui_restore_finish() got */
+
+const uint8_t *ui_restored_seed(void)
+{
+    return fuzz_ui_restored;
+}
+
+void ui_restore_finish(int saved)
+{
+    fuzz_ui_restore_result = saved;
 }
 
 int ui_approval_start(const char *request_id, const char *digest, const char *target,

@@ -60,7 +60,7 @@ sources_for() {
             echo fuzz/wrap_pin_store.c ;;
         fuzz_ui)
             echo fuzz/wrap_ui.c fuzz/wrap_encoder.c fuzz/wrap_pin_store.c \
-                firmware/display.c fuzz/display_stub.c ;;
+                firmware/display.c fuzz/display_stub.c firmware/se/shamir.c ;;
         fuzz_flash_logs)
             echo fuzz/wrap_bootstate.c fuzz/wrap_counter.c fuzz/wrap_keystore.c ;;
         *)

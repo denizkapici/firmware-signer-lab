@@ -180,6 +180,10 @@ static void request_approval(struct output *out, char *fields[], uint32_t now)
         put(out, "ERR LOCKED");
         return;
     }
+    if (!ui_idle()) {
+        put(out, "ERR BUSY");     /* the person is in the menu */
+        return;
+    }
     /* Validated above: the fields fit. */
     copy_text(request.request_id, fields[1]);
     copy_text(request.digest, fields[2]);
@@ -240,6 +244,32 @@ static void sign(struct output *out)
     ui_show_result("APPROVED", detail);
 }
 
+int se_key_seed(uint8_t seed[32])
+{
+    const uint8_t *stored;
+
+    if (!keystore_ready()) {
+        return 0;
+    }
+    stored = keystore_seed();
+    for (uint32_t i = 0u; i < 32u; ++i) {
+        seed[i] = stored[i];
+    }
+    return 1;
+}
+
+/* The person chose SAVE for a restored key. The counter first: if the key
+ * write then fails, nothing was lost but a range of counter values. */
+static void restore(void)
+{
+    int saved = counter_raise(SE_RESTORE_COUNTER_FLOOR) &&
+                keystore_replace(ui_restored_seed());
+
+    key_state = keystore_ready() ? KEYSTORE_READY : KEYSTORE_FAILED;
+    key_generated = 0;
+    ui_restore_finish(saved);
+}
+
 void se_finish(enum ui_action action, char *reply, uint32_t reply_size)
 {
     struct output out = { reply, reply_size, 0u };
@@ -248,6 +278,10 @@ void se_finish(enum ui_action action, char *reply, uint32_t reply_size)
         return;
     }
     reply[0] = '\0';
+    if (action == UI_RESTORED) {
+        restore();
+        return;
+    }
     if (!pending) {
         return;
     }
@@ -263,6 +297,7 @@ void se_finish(enum ui_action action, char *reply, uint32_t reply_size)
         break;
     case UI_NONE:
     case UI_RESTART:
+    case UI_RESTORED:
     default:
         return;
     }

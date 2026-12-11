@@ -39,9 +39,18 @@
  *
  * There is no command to sign: only the person, on the secure element's
  * own display and encoder, can approve (threat T6). LOCKED: the PIN has
- * not been entered since the secure element started.
- * The key seed never leaves the secure element.
+ * not been entered since the secure element started (or after a restored
+ * key, until the restart). BUSY: an approval is pending, or the person
+ * is in the menu, a backup or a restore.
+ * The key seed never leaves the secure element over the link. A backup
+ * (v0.16) shows it, split into shares, on the secure element's display
+ * only; a restore reads shares from its encoder only.
  */
+
+/* A restored key continues counting from here (unless the counter is
+ * already higher): above anything the old device is likely to have
+ * signed, so the host and the deployment gate accept its approvals. */
+#define SE_RESTORE_COUNTER_FLOOR 0x01000000u
 
 #define SE_LINE_MAX  200u   /* request line, without the line break */
 #define SE_REPLY_MAX 220u   /* reply line, without the line break */
@@ -58,7 +67,9 @@ void se_handle(const char *line, char *reply, uint32_t reply_size, uint32_t now)
 
 /* After ui_event() or ui_poll() returned UI_APPROVED, UI_REJECTED or
  * UI_TIMED_OUT: signs if approved, and writes the line to send (without
- * CRLF), or an empty line if no request was pending. */
+ * CRLF), or an empty line if no request was pending. After UI_RESTORED:
+ * raises the counter to SE_RESTORE_COUNTER_FLOOR, stores the restored
+ * key and calls ui_restore_finish(); nothing is sent. */
 void se_finish(enum ui_action action, char *reply, uint32_t reply_size);
 
 #endif
