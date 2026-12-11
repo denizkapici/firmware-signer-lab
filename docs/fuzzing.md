@@ -78,7 +78,9 @@ replayed on every run, so the bug cannot come back unnoticed.
   are uploaded as the `fuzz-crashes` artifact.
 - Weekly, and on demand from *Actions → Fuzz → Run workflow*: a longer run
   (15 minutes per target by default). The grown corpus and any failing
-  inputs are uploaded as `fuzz-results`.
+  inputs are uploaded as `fuzz-results`. The same workflow runs the
+  bootloader's instruction-skip campaign in Renode
+  ([fault-injection.md](fault-injection.md)).
 
 ## Found so far
 

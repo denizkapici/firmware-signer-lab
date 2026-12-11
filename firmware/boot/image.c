@@ -18,6 +18,9 @@ enum image_status image_verify(const uint8_t *slot, uint32_t slot_address,
     static const char prefix[] = IMAGE_PREFIX;
     uint8_t message[sizeof(prefix) - 1u + 64u];
     crypto_sha512_ctx hash;
+    /* Not 0 until the check has run: skipping the store of its result
+     * must not leave a stale 0 behind (fault campaign, v0.15). */
+    volatile int signature_result = -1;
 
     uint32_t magic = read_u32(slot);
     if (magic == 0xFFFFFFFFu) {
@@ -48,8 +51,9 @@ enum image_status image_verify(const uint8_t *slot, uint32_t slot_address,
     crypto_sha512_update(&hash, slot + IMAGE_HEADER_SIZE, size);
     crypto_sha512_final(&hash, &message[sizeof(prefix) - 1u]);
 
-    if (crypto_ed25519_check(slot + IMAGE_SIGNED_HEADER, public_key,
-                             message, sizeof(message)) != 0) {
+    signature_result = crypto_ed25519_check(slot + IMAGE_SIGNED_HEADER, public_key,
+                                            message, sizeof(message));
+    if (signature_result != 0) {
         return IMAGE_BAD_SIGNATURE;
     }
 
@@ -66,10 +70,20 @@ enum image_status image_verify(const uint8_t *slot, uint32_t slot_address,
         return IMAGE_BAD_VECTORS;
     }
 
+    /* Fault hardening: the signature result is read again (volatile) and
+     * checked by other instructions; skipping the branch above once does
+     * not reach the seal. (Always false without a fault.) */
+    /* cppcheck-suppress identicalConditionAfterEarlyExit */
+    if (signature_result != 0) {
+        return IMAGE_BAD_SIGNATURE;
+    }
     info->version = read_u32(slot + 12u);
     info->size = size;
     info->stack_pointer = stack_pointer;
     info->entry = entry;
+    if (signature_result == 0) {
+        info->seal = IMAGE_SEAL ^ entry;
+    }
     return IMAGE_OK;
 }
 
