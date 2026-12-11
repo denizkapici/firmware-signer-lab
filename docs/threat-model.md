@@ -15,7 +15,8 @@ that is used is in a transparency log; see
 attests which secure element firmware it runs, and the bootloader is
 tested against skipped instructions; see
 [secure-element.md](secure-element.md#attestation) and
-[fault-injection.md](fault-injection.md).
+[fault-injection.md](fault-injection.md). Since v0.16 the key can be
+backed up as Shamir shares; see [key-backup.md](key-backup.md).
 
 ## What is being protected
 
@@ -67,6 +68,7 @@ Assets:
 | T7b | Device signs approvals the host never recorded (someone uses the device directly) | **Detected (v0.14).** Such signatures consume counter values. `signer-lab log audit` lists, per device, the counters that were signed but are not in the transparency log ([transparency-log.md](transparency-log.md)). | A gap shows only once a later approval from that device is logged; someone has to run the audit. |
 | T15 | Approvals used in secret, or the record of them rewritten | **Mitigated (v0.14).** Every accepted quorum receipt is appended to an RFC 9162 Merkle log with a signed checkpoint; the deployment gate refuses receipts that are not in the log and checks that the log only grew since it last looked (consistency proof). | One log operator: a split view (different logs for different readers) is only caught if targets compare checkpoints, which is not built yet. |
 | T16 | Secure element firmware replaced (the key stays, the code changes) | **Detectable (v0.15).** `signer-lab attest` asks for a BLAKE2b-256 measurement of the secure element's firmware, signed with the device key over a fresh nonce, and compares it with a release file ([secure-element.md](secure-element.md#attestation)). | The firmware measures itself: replacement firmware that can use the key can sign any measurement. Measurement in immutable boot code (DICE) is for the hardware track. |
+| T17 | Device lost or broken: the key is gone (availability) | **Mitigated (v0.16).** The secure element shows its key as 2-of-3 or 3-of-5 Shamir shares on its own display and restores it from shares typed on its own encoder; `signer-lab backup check` verifies the written shares offline ([key-backup.md](key-backup.md)). A restored key counts on from 2^24, so its approvals are newer than the old device's. | The shares are the key: whoever gets `threshold` of them can sign. Anyone who watches the screen during a backup sees them; the PIN is not asked again. |
 | T7a | Key store corrupted or tampered with | Mitigated: the record is checked by re-deriving the public key; a bad record blocks signing and is never replaced silently. | — |
 | T8 | Host clock moved backwards | **Not mitigated.** Expiry is checked against the host clock; the device has no trusted time. | Out of scope for now; document and monitor. |
 | T9 | Malformed or oversized input crashes the firmware | Mitigated: strict canonical parsing, 255-character line limit, interrupt-driven ring buffer with overflow detection, tests for malformed input. A CPU fault is reported over UART and the watchdog resets the device. **Fuzzed (v0.8):** the command handling, the image check and the flash logs run under libFuzzer with ASan/UBSan in every CI run; since v0.10–v0.11 also the secure element, its PIN store and its user interface ([fuzzing.md](fuzzing.md)). | Fuzzing does not cover timing and interrupts on the real core. |
