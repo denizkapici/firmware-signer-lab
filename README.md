@@ -9,7 +9,7 @@ the code the host printed, and a host client that turns that signature
 into a single-use deployment approval. Developed and tested entirely in
 simulation (Renode) and CI.
 
-> **Status: lab project (v0.13).** A secure element (a second MCU)
+> **Status: lab project (v0.14).** A secure element (a second MCU)
 > generates the device's Ed25519 key on first boot from the hardware RNG,
 > keeps it and only ever reveals the public key; the signer MCU that talks
 > to the host never holds it. The secure element also has the display, the
@@ -17,7 +17,8 @@ simulation (Renode) and CI.
 > no command that signs: only a person at its screen can approve; it
 > locks again after 5 idle minutes. A policy can require several devices
 > for a target (M-of-N, for example two of three for production), and the
-> deployment target checks the approvals again before it installs. Every
+> deployment target checks the approvals again before it installs; every
+> approval that is used is published in a transparency log. Every
 > signature carries a monotonic counter stored in the secure element's
 > flash. A
 > secure bootloader starts only firmware signed with the release key, and
@@ -25,7 +26,7 @@ simulation (Renode) and CI.
 > are signed (minisign-compatible) after a reviewer approves them, with
 > build provenance. In simulation the secure element is an ordinary STM32,
 > so protect a real board with read-out protection; see
-> [trusted UI](docs/trusted-ui.md), [M-of-N](docs/m-of-n.md), [deployment gate](docs/deployment-gate.md), [secure element](docs/secure-element.md), [key management](docs/key-management.md), the
+> [trusted UI](docs/trusted-ui.md), [M-of-N](docs/m-of-n.md), [deployment gate](docs/deployment-gate.md), [transparency log](docs/transparency-log.md), [secure element](docs/secure-element.md), [key management](docs/key-management.md), the
 > [threat model](docs/threat-model.md) and the [roadmap](docs/roadmap.md).
 
 ## How it works
@@ -63,7 +64,9 @@ their own device; the host accepts it only when enough different devices
 of the target's approvers signed it ([M-of-N](docs/m-of-n.md)). Before
 installing, the deployment target checks that combined receipt again
 with its own copy of the policy and its own record of what it installed
-([deployment gate](docs/deployment-gate.md)).
+([deployment gate](docs/deployment-gate.md)), and only if the approval is
+in an append-only Merkle log that anyone can audit
+([transparency log](docs/transparency-log.md)).
 
 ## What is in the repository
 
@@ -74,8 +77,8 @@ with its own copy of the policy and its own record of what it installed
 | [`simulation/`](simulation/) | Renode platform matching the board's pins (UART4, PD12 LED, USART3 to the secure element, which is a second simulated MCU with the I2C1 display and the encoder on PB12–PB14), with a C# model of the SSD1306 display ([`SSD1306.cs`](simulation/SSD1306.cs)). |
 | [`host/signer_lab/`](host/signer_lab/) | Python client: V3 protocol, PTY/serial transport, receipts, approval policies (M-of-N), SQLite single-use store with per-device counter tracking, CLI. |
 | [`fuzz/`](fuzz/) | libFuzzer targets with ASan/UBSan for the command handling, the secure element and its client, its PIN store and user interface, the bootloader's image check and the flash logs, on the unchanged firmware sources with simulated flash and fault injection ([fuzzing](docs/fuzzing.md)). |
-| [`tests/`](tests/) | 190 Python unit tests (including the bootloader's C verifier, the approval screen built for the host, the policy parser, M-of-N acceptance and the deployment gate); 73 Robot Framework tests in Renode, with the signer MCU and the secure element as two machines, and two complete boards for M-of-N and the gated deployment (PIN entry, lockout, idle lock and wipe, approval by choosing the code, screen contents, display failures, secure boot accept/reject paths, A/B update, rollback and downgrade refusal, firmware behaviour, key generation and persistence, counter persistence, rotation and torn writes, end-to-end host ↔ firmware, Ed25519 on Cortex-M4). |
-| [`docs/`](docs/) | [Protocol](docs/protocol.md), [trusted UI](docs/trusted-ui.md), [M-of-N](docs/m-of-n.md), [deployment gate](docs/deployment-gate.md), [secure boot](docs/secure-boot.md), [secure element](docs/secure-element.md), [releases](docs/release.md), [fuzzing](docs/fuzzing.md), [key management](docs/key-management.md), [threat model](docs/threat-model.md), [roadmap](docs/roadmap.md). |
+| [`tests/`](tests/) | 204 Python unit tests (including the bootloader's C verifier, the approval screen built for the host, the policy parser, M-of-N acceptance, the deployment gate and the transparency log's Merkle proofs); 73 Robot Framework tests in Renode, with the signer MCU and the secure element as two machines, and two complete boards for M-of-N and the gated deployment (PIN entry, lockout, idle lock and wipe, approval by choosing the code, screen contents, display failures, secure boot accept/reject paths, A/B update, rollback and downgrade refusal, firmware behaviour, key generation and persistence, counter persistence, rotation and torn writes, end-to-end host ↔ firmware, Ed25519 on Cortex-M4). |
+| [`docs/`](docs/) | [Protocol](docs/protocol.md), [trusted UI](docs/trusted-ui.md), [M-of-N](docs/m-of-n.md), [deployment gate](docs/deployment-gate.md), [transparency log](docs/transparency-log.md), [secure boot](docs/secure-boot.md), [secure element](docs/secure-element.md), [releases](docs/release.md), [fuzzing](docs/fuzzing.md), [key management](docs/key-management.md), [threat model](docs/threat-model.md), [roadmap](docs/roadmap.md). |
 
 ## Quick start
 
@@ -200,6 +203,9 @@ Actions are pinned to commit SHAs and kept up to date by Dependabot.
   Rolling back the host database re-opens approvals on the host, but the
   gate refuses them (threat T7); the gate's state file must be protected
   in turn. Deployments that bypass the gate are not covered.
+- The transparency log has one operator: a log that shows different
+  readers different histories is caught only if the targets compare
+  checkpoints, which is not built yet (threat T15).
 - The deployment workflow needs a self-hosted runner with the devices
   attached; it cannot run in CI and was tested through its scripts (unit
   tests and two Renode boards), not on real hardware.

@@ -1,6 +1,8 @@
 # Deployment gate
 
-Since v0.13 the deployment target makes the last check itself. Before a
+Since v0.13 the deployment target makes the last check itself. Since
+v0.14 it also requires the approval to be in the
+[transparency log](transparency-log.md). Before a
 file is installed, the target verifies the quorum receipt against **its
 own copy** of the policy, and keeps **its own record** of what it
 installed and of every device's counter. Nothing the deciding host (the
