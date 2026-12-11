@@ -133,7 +133,8 @@ static int starts_with(const char *text, const char *prefix)
 static int is_reply(const char *line)
 {
     return starts_with(line, "SE ") || starts_with(line, "ERR ") ||
-           starts_with(line, "PENDING") || starts_with(line, "CANCELLED");
+           starts_with(line, "PENDING") || starts_with(line, "CANCELLED") ||
+           starts_with(line, "ATTESTED ");
 }
 
 int se_link_wait(char *line, uint32_t size, uint32_t timeout_ms)

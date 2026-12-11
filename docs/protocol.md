@@ -100,6 +100,7 @@ approved".
 | `CANCEL` | `CANCELLED3 ...`, or `ERR NO_PENDING_REQUEST` |
 | `PUBKEY` | `PUBKEY <64 hex>`, or `ERR NO_KEY` |
 | `COUNTER` | `COUNTER <n>`: last counter value used (0 before the first approval) |
+| `ATTEST <nonce>` | `ATTESTED <measurement> <counter> <signature>`: the secure element's firmware measurement, signed with the device key ([secure-element.md](secure-element.md#attestation)); `nonce` is 32 lowercase hex characters. `ERR BUSY` while an approval or an update is in progress, `ERR NO_KEY`, `ERR SECURE_ELEMENT_FAILURE`, or `ERR INVALID_REQUEST` for a malformed nonce |
 | `REQUEST3` without a valid key | `ERR NO_KEY` |
 | malformed `REQUEST3` | `ERR INVALID_REQUEST` |
 | `REQUEST3` before the PIN was entered on the secure element | `ERR LOCKED` |
