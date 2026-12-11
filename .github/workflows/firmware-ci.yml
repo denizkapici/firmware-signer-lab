@@ -131,8 +131,12 @@ jobs:
             echo '### Firmware size'
             echo '```'
             arm-none-eabi-size firmware/build/bootloader.elf \
-              firmware/build/signer.elf firmware/build/signer-b.elf
+              firmware/build/signer.elf firmware/build/signer-b.elf \
+              firmware/build/secure-element.elf
             echo '```'
+            # The secure element's code has 32 KB (flash sectors 0-1).
+            arm-none-eabi-size firmware/build/secure-element.elf |
+              awk 'NR == 2 { print "Secure element: " 32768 - $1 - $2 " bytes of 32 KB free" }'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build Cortex-M4 crypto test

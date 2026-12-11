@@ -135,14 +135,16 @@ done
 link firmware/app-b.ld test-hang-b
 
 # Secure element firmware (firmware/se/): key store, counter, signing.
-# Its code must fit in 32 KB (flash sectors 0-1): optimised for size.
+# Its code must fit in 32 KB (flash sectors 0-1): optimised for size, and
+# small functions are not inlined (about 180 bytes less).
 mkdir -p "$BUILD/se"
-EXTRA_FLAGS=(-Os)
+EXTRA_FLAGS=(-Os -fno-inline-small-functions)
 compile "$BUILD/se" \
     firmware/startup.s \
     firmware/se/main.c \
     firmware/se/se_protocol.c \
     firmware/se/measure.c \
+    firmware/se/shamir.c \
     firmware/se/encoder.c \
     firmware/se/pin_store.c \
     firmware/se/ui.c \

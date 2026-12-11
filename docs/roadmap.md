@@ -213,10 +213,23 @@ Renode and CI. Threat numbers refer to [threat-model.md](threat-model.md).
 - Not yet: measurement by immutable boot code (DICE), and the secure
   element's approval decision in the campaign.
 
+## 4i. Key backup — done (v0.16) (T17)
+
+- Menu on the secure element: `BACKUP 2 OF 3`, `BACKUP 3 OF 5` show the
+  seed as Shamir shares (GF(2^8), 74 hex digits with a tag and check
+  digits) on its display; `RESTORE KEY` reads shares typed on its
+  encoder, shows the restored public key and stores it on `SAVE`
+  ([key-backup.md](key-backup.md)). The key never crosses the link.
+- A restored key's counter continues from 2^24, so the host and the gate
+  accept its approvals.
+- `signer-lab backup check` verifies written shares against the enrolled
+  key offline. C and Python implementations checked against each other;
+  `fuzz_ui` checks every share shown and every saved restore.
+- Not yet: shares of the release and log keys; a bigger code area for the
+  secure element (about 700 bytes of 32 KB left).
+
 ## Plan (one version per step)
 
-- **v0.16 Key backup:** Shamir split of the secure element seed and a
-  recovery procedure.
 - **v0.17 Formal verification:** TLA+ model of the approval protocol and
   CBMC proofs of the state machines, checked in CI.
 - **v0.18 Supply chain:** reproducible builds, SBOM, OpenSSF Scorecard.
