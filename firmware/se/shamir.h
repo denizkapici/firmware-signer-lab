@@ -21,7 +21,9 @@
  *                which catches a mistyped digit
  */
 
-#define SHAMIR_SECRET_BYTES 32u
+#ifndef SHAMIR_SECRET_BYTES
+#define SHAMIR_SECRET_BYTES 32u    /* smaller only in the CBMC proof */
+#endif
 #define SHAMIR_MAX_SHARES   5u
 #define SHAMIR_MIN_THRESHOLD 2u
 #define SHARE_BYTES  37u

@@ -81,7 +81,34 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/release.key"
 
+      # Sigstore's public transparency log sometimes answers 500 for a
+      # while (it did for hours on 2026-12-11). Up to three tries; without
+      # the provenance the release is still not published.
       - name: Attest build provenance
+        id: attest
+        continue-on-error: true
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+
+      - name: Wait before the second try
+        if: steps.attest.outcome == 'failure'
+        run: sleep 60
+
+      - name: Attest build provenance (second try)
+        id: attest-again
+        if: steps.attest.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: dist/SHA256SUMS
+
+      - name: Wait before the last try
+        if: steps.attest-again.outcome == 'failure'
+        run: sleep 180
+
+      - name: Attest build provenance (last try)
+        if: steps.attest-again.outcome == 'failure'
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: dist/SHA256SUMS
