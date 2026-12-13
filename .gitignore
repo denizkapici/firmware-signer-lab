@@ -32,3 +32,6 @@ __pycache__/
 
 # nano backup files
 *.save
+
+# TLC (TLA+ model checker) working files
+specs/states/
