@@ -117,7 +117,12 @@ pass, so the key is never available to pull requests or to the CI jobs.
 4. The job checks that the tag is on `main`, builds with the release key,
    verifies every image and signature (with this repository's code and
    with the upstream `minisign` binary), creates the provenance
-   attestation and publishes the GitHub Release.
+   attestation and publishes the GitHub Release. Sigstore's public
+   transparency log sometimes fails for a while (`500 unexpected result
+   from transparency log`); the attestation is tried up to three times,
+   1 and 3 minutes apart, and without it nothing is published. If all
+   three fail, re-run the failed job later (Re-run failed jobs, then
+   approve again): it builds and signs the same tag again.
 
 The workflow refuses to run if the tag does not match the package version,
 the tag is not on `main`, the secret is missing, or the secret does not

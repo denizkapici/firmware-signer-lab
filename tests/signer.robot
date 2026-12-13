@@ -209,8 +209,12 @@ First Boot Should Generate A Key That Survives Reset
 Corrupted Key Record Should Block Signing And Not Be Replaced
     Read Device Public Key
     Execute Command    pause
-    # Flip one byte of the stored seed directly in the secure element's flash.
-    On Secure Element    sysbus WriteByte 0x0800C010 0x5A
+    # Flip every bit of one byte of the stored seed in the secure element's
+    # flash. (Writing a fixed value did nothing when the random seed already
+    # held it: one run in 256 failed.)
+    ${stored}=    On Secure Element    sysbus ReadByte 0x0800C010
+    ${flipped}=    Evaluate    int($stored.strip(), 0) ^ 0xFF
+    On Secure Element    sysbus WriteByte 0x0800C010 ${flipped}
     Power Cycle
     Wait For Line On Uart    ^WARN KEY_CORRUPT$    treatAsRegex=true
     Wait For Line On Uart    ^Signer firmware started$    treatAsRegex=true
@@ -221,7 +225,7 @@ Corrupted Key Record Should Block Signing And Not Be Replaced
     # The record is kept for inspection, not silently regenerated.
     Secure Element Flash Word Should Be    ${KEYSTORE}    0x59454B53
     ${byte}=    On Secure Element    sysbus ReadByte 0x0800C010
-    Should Be Equal As Integers    ${byte.strip()}    0x5A
+    Should Be Equal As Integers    ${byte.strip()}    ${flipped}
 
 Locked Secure Element Should Refuse Requests
     # Prepare Signer leaves the secure element asking for a new PIN.
