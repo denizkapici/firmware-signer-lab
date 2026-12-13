@@ -130,6 +130,8 @@ def secure_element_seeds():
         "!WRONG", f"REQUEST {fields}", "CANCEL", "CANCEL", f"REQUEST {fields}", "!WAIT",
         "!LOCK", f"REQUEST {fields}", "!LOCK", f"SIGN {fields}", "REQUEST x y z 1",
         "ATTEST " + "0123456789abcdef" * 2, "ATTEST " + "G" * 32, "ATTEST",
+        "!BUSY", f"REQUEST {fields}", "!BUSY", "!RESTORE " + "5a" * 32, f"REQUEST {fields}",
+        "!OK", "!RESTORE " + "00" * 31,
         "REQUEST", f"REQUEST {fields} extra", "!OK", "BOGUS", "INFO extra", "", "S" * 250,
     ]).encode()
     key, sig = "ab" * 32, "cd" * 64
@@ -185,7 +187,12 @@ def ui_seeds():
     # PINs; +3: no display), then encoder pins / special bytes.
     cw, ccw, press, request = b"\xf0", b"\xf1", b"\xf2", b"\xf3\x01\x2c"  # code 0300
     cancel, wait_31s, restart = b"\xf4", b"\xf5", b"\xf6"
-    display_fails, rng_fails, outcome = b"\xf7", b"\xf8", b"\xf9"
+    display_fails, rng_fails, outcome = b"\xf7", b"\xf8", b"\xf9\x00"
+    # Key backup (v0.16): 0xF9 then 1 (+5: share 2, +10: share 3) types a
+    # share of the device key, 2 with a wrong digit, 3 of another key,
+    # 4 opens RESTORE KEY.
+    share_1, share_2, share_3 = b"\xf9\x01", b"\xf9\x06", b"\xf9\x0b"
+    typo, other_2, open_restore = b"\xf9\x07", b"\xf9\x08", b"\xf9\x04"
     pin, wrong_pin, choose, choose_wrong = b"\xfa", b"\xfb\x00", b"\xfc", b"\xfd"
     second, wait_25ms = b"\xfe", b"\xff"
     unlocked = b"\x01" + pin
@@ -213,6 +220,19 @@ def ui_seeds():
         # the idle time counts from the press, not from the next poll.
         "idle-lock-after-press": unlocked + b"\x12" + request + wait_31s * 11,
         "activity-keeps-unlocked": unlocked + (wait_31s * 9 + cw) * 3 + request + choose,
+        "backup-2-of-3": unlocked + press + cw + press + press * 3 + request + choose,
+        "backup-3-of-5": unlocked + press + cw * 2 + press + press * 5 + press,
+        "backup-rng-fails": unlocked + rng_fails + press + cw + press + rng_fails + request,
+        "menu-blocks-requests": unlocked + press + request + cw + ccw + press + request
+                                + choose,
+        "restore": unlocked + open_restore + share_3 + share_1 + cw + press + request,
+        "restore-cancel": unlocked + open_restore + share_1 + share_2 + press + request,
+        "restore-typo": unlocked + open_restore + typo + share_1 + share_1 + share_2 + ccw
+                        + press,
+        "restore-other-backup": unlocked + open_restore + share_1 + other_2 + share_2 + cw
+                                + display_fails + ccw + press,
+        "restore-idle-lock": unlocked + open_restore + share_1 + wait_31s * 10 + pin
+                             + request + choose,
     }
 
 

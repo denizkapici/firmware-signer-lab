@@ -104,7 +104,16 @@ uses flash sectors 5 and 6 of the secure element:
   a higher generation, keeping the failure count.
 
 After a wipe the device has a new key: enrol it again (`signer-lab
-enroll`).
+enroll`), or restore the old one from a backup.
+
+## Menu: key backup and restore
+
+Since v0.16 a press on the READY screen (`PRESS: MENU`) opens a menu:
+`BACK`, `BACKUP 2 OF 3`, `BACKUP 3 OF 5`, `RESTORE KEY`. A backup shows
+the device key as Shamir shares on this display; a restore reads shares
+typed on this encoder. Neither goes over the link. See
+[key-backup.md](key-backup.md). While the menu is open, requests get
+`ERR BUSY`; the idle lock also ends the menu.
 
 ## Approval
 
@@ -215,8 +224,9 @@ On a new device, `runMacro $press` twelve times sets the PIN `000000`
   refuses requests, approval by choosing the host's code, a wrong code
   rejects, timeout and cancellation, the screen contents, a secure
   element without a display refuses requests, a display failure during an
-  approval rejects it. The tests read the simulated display through
-  [`tests/oled.py`](../tests/oled.py).
+  approval rejects it; key backup and restore (v0.16,
+  [key-backup.md](key-backup.md)). The tests read the simulated display
+  through [`tests/oled.py`](../tests/oled.py).
 - **Unit tests** (`tests/test_display.py`): the firmware's approval screen,
   built for the host, matches `approval_lines()`.
 - **Fuzzing**: `fuzz_pin_store` (flash errors and power cuts during PIN

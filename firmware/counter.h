@@ -28,4 +28,10 @@ uint32_t counter_value(void);
  * write failed or the counter is exhausted; the value is then not used. */
 int counter_next(uint32_t *next);
 
+/* Makes the last value used at least `floor` (never lowers it): after a
+ * key is restored from a backup, its new signatures must count above
+ * those the old device made (v0.16). Returns 0 if the flash write
+ * failed. */
+int counter_raise(uint32_t floor);
+
 #endif

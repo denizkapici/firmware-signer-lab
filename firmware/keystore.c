@@ -70,30 +70,19 @@ static int record_valid(void)
     return bytes_equal(derived, stored->public_key, sizeof(derived));
 }
 
-static int generate(void)
+/* Writes a record for `seed`. */
+static int store(const uint8_t seed[32])
 {
     union {
         struct key_record record;
         uint32_t words[RECORD_WORDS];
     } fresh;
-    uint8_t entropy[64];
-    uint8_t hash[64];
-
-    if (!rng_init() || !rng_fill(entropy, sizeof(entropy))) {
-        uart_write("WARN RNG_FAILURE\r\n");
-        return 0;
-    }
-
-    /* Condition 512 bits of hardware entropy into the 256-bit seed. */
-    crypto_sha512(hash, entropy, sizeof(entropy));
-    wipe(entropy, sizeof(entropy));
 
     fresh.record.magic = KEYSTORE_MAGIC;
     fresh.record.version = KEYSTORE_VERSION;
     for (uint32_t i = 0u; i < 32u; ++i) {
-        fresh.record.seed[i] = hash[i];
+        fresh.record.seed[i] = seed[i];
     }
-    wipe(hash, sizeof(hash));
     derive_public_key(fresh.record.public_key, fresh.record.seed);
 
     watchdog_kick();
@@ -108,6 +97,25 @@ static int generate(void)
         return 0;
     }
     return record_valid();
+}
+
+static int generate(void)
+{
+    uint8_t entropy[64];
+    uint8_t hash[64];
+    int ok;
+
+    if (!rng_init() || !rng_fill(entropy, sizeof(entropy))) {
+        uart_write("WARN RNG_FAILURE\r\n");
+        return 0;
+    }
+
+    /* Condition 512 bits of hardware entropy into the 256-bit seed. */
+    crypto_sha512(hash, entropy, sizeof(entropy));
+    wipe(entropy, sizeof(entropy));
+    ok = store(hash);
+    wipe(hash, sizeof(hash));
+    return ok;
 }
 
 enum keystore_state keystore_init(void)
@@ -129,6 +137,12 @@ enum keystore_state keystore_init(void)
     }
 
     return state;
+}
+
+int keystore_replace(const uint8_t seed[32])
+{
+    state = store(seed) ? KEYSTORE_READY : KEYSTORE_FAILED;
+    return state == KEYSTORE_READY;
 }
 
 int keystore_ready(void)

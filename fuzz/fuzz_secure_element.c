@@ -10,6 +10,8 @@
  *         display and encoder (fuzz/ui_stub.c) acts on:
  *           !OK      chooses the code shown       !WRONG  chooses another
  *           !WAIT    lets the approval time out   !LOCK   locks or unlocks
+ *           !BUSY    opens or closes the menu
+ *           !RESTORE <64 hex>  saves a restored key with this seed (v0.16)
  *         Checks: every line is printable and starts with "SE ",
  *         "PENDING", "CANCELLED", "SIG ", "REJECTED", "TIMEOUT" or "ERR ";
  *         PENDING only when unlocked, with the request and its confirmation
@@ -17,7 +19,10 @@
  *         valid signature by the stored key over exactly the requested
  *         fields and a counter larger than any before, already in flash (a
  *         reset now must not let it be used again). There is no command
- *         that signs.
+ *         that signs. No PENDING while the menu is open. A saved restore
+ *         leaves exactly that seed in the key store (also after a reset)
+ *         and the counter at SE_RESTORE_COUNTER_FLOOR or above, and sends
+ *         nothing.
  *
  *   odd   the signer MCU's client (secure_element.c) talks to a hostile
  *         secure element whose lines are the input lines, in order: the
@@ -206,6 +211,39 @@ static void run_secure_element(struct lines *input)
         } else if (strcmp(line, "!LOCK") == 0) {
             fuzz_ui_locked = !fuzz_ui_locked;
             continue;
+        } else if (strcmp(line, "!BUSY") == 0) {
+            fuzz_ui_busy = !fuzz_ui_busy;
+            continue;
+        } else if (strncmp(line, "!RESTORE ", 9) == 0) {
+            int valid = strlen(line) == 9u + 64u;
+            for (int i = 0; valid && i < 32; ++i) {
+                valid = hex_byte(line + 9 + 2 * i, &fuzz_ui_restored[i]);
+            }
+            if (!valid) {
+                continue;
+            }
+            fuzz_ui_restore_result = -1;
+            /* Only a restore may write the key store. */
+            fuzz_flash_writable |= 1u << KEYSTORE_SECTOR;
+            se_finish(UI_RESTORED, reply, sizeof(reply));
+            fuzz_flash_writable &= ~(1u << KEYSTORE_SECTOR);
+            FUZZ_CHECK(reply[0] == '\0', "a restore sent: %s", reply);
+            FUZZ_CHECK(fuzz_ui_restore_result != -1, "restore not finished");
+            if (fuzz_ui_restore_result == 1) {
+                fuzz_reset_keystore();
+                fuzz_reset_counter();
+                FUZZ_CHECK(keystore_init() == KEYSTORE_READY &&
+                           memcmp(keystore_seed(), fuzz_ui_restored, 32u) == 0,
+                           "restored seed not stored");
+                (void)counter_init();
+                FUZZ_CHECK(counter_value() >= SE_RESTORE_COUNTER_FLOOR &&
+                           counter_value() >= highest,
+                           "counter %u after a restore (before: %u)", counter_value(),
+                           highest);
+                highest = counter_value();
+            }
+            fuzz_output_clear();
+            continue;
         } else {
             se_handle(line, reply, sizeof(reply), now);
             check_reply(reply, sizeof(reply));
@@ -216,7 +254,7 @@ static void run_secure_element(struct lines *input)
                            sscanf(line + 8, "%32s %64s %32s %16s", id, digest, target,
                                   expires) == 4,
                            "PENDING for: %s", line);
-                FUZZ_CHECK(fuzz_ui_approving() && !fuzz_ui_locked &&
+                FUZZ_CHECK(fuzz_ui_approving() && !fuzz_ui_locked && !fuzz_ui_busy &&
                            strcmp(fuzz_ui_shown[0], id) == 0 &&
                            strcmp(fuzz_ui_shown[1], digest) == 0 &&
                            strcmp(fuzz_ui_shown[2], target) == 0 &&

@@ -93,13 +93,9 @@ static int append(uint32_t log, uint32_t slot, uint32_t entry)
     return flash_program_words(address, words, ENTRY_WORDS);
 }
 
-int counter_next(uint32_t *next)
+/* Stores `candidate` (larger than value) as the new value. */
+static int store(uint32_t candidate)
 {
-    if (!ready || value >= COUNTER_MAX) {
-        return 0;
-    }
-
-    uint32_t candidate = value + 1u;
     watchdog_kick();
 
     if (next_slot < sectors[active].slots) {
@@ -123,6 +119,22 @@ int counter_next(uint32_t *next)
     }
 
     value = candidate;
-    *next = candidate;
     return 1;
+}
+
+int counter_next(uint32_t *next)
+{
+    if (!ready || value >= COUNTER_MAX || !store(value + 1u)) {
+        return 0;
+    }
+    *next = value;
+    return 1;
+}
+
+int counter_raise(uint32_t floor)
+{
+    if (!ready || floor > COUNTER_MAX) {
+        return 0;
+    }
+    return value >= floor || store(floor);
 }

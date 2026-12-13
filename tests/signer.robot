@@ -236,6 +236,7 @@ Idle Secure Element Should Ask For The PIN Again
     Unlock Secure Element
     Advance Secure Element Clock    299000
     Secure Element Display Should Show    SIGNER LAB    ${EMPTY}    READY    ${EMPTY}    UNLOCKED
+    ...    ${EMPTY}    ${EMPTY}    PRESS: MENU
     Advance Secure Element Clock    1000
     PIN Entry Should Show    ENTER PIN    PIN: 0 _ _ _ _ _    LOCKED AFTER 5 MIN    10 TRIES LEFT
     Send Command And Expect    REQUEST3 ${FIELDS_A}    ERR LOCKED
@@ -249,6 +250,7 @@ Activity Should Keep The Secure Element Unlocked
     Turn Encoder Clockwise
     Advance Secure Element Clock    299000
     Secure Element Display Should Show    SIGNER LAB    ${EMPTY}    READY    ${EMPTY}    UNLOCKED
+    ...    ${EMPTY}    ${EMPTY}    PRESS: MENU
     # An approval that times out counts as activity too.
     Request Should Be Pending    ${FIELDS_A}
     Advance Secure Element Clock    30000
@@ -505,6 +507,77 @@ Ten Wrong PINs Erase The Key
     ${new_key}=    On Secure Element    sysbus ReadDoubleWord 0x0800C010
     Should Not Be Equal    ${key.strip()}    ${new_key.strip()}
     Secure Element Flash Word Should Be    0x08020000    0xFFFFFFFF
+
+Backup Shares Should Restore The Key On A New Secure Element
+    # v0.16: a 2-of-3 backup on the display, then a blank key store (a
+    # replacement chip) restored from two of the shares.
+    Unlock Secure Element
+    ${original}=    Read Device Public Key
+    ${first}=    Approve Request    ${FIELDS_A}
+    Open Secure Element Menu Item    1
+    @{shares}=    Read Backup Shares    3    2
+    Secure Element Display Should Show    BACKUP DONE    ${EMPTY}    KEEP SHARES APART
+    Backup Shares Should Give Key    ${original}    @{shares}
+    Execute Command    pause
+    On Secure Element    sysbus LoadBinary @${CURDIR}/../firmware/build/blank-16k.bin ${KEYSTORE}
+    Power Cycle
+    Wait For Line On Uart    ^INFO KEY_GENERATED$    treatAsRegex=true
+    Wait For Line On Uart    ^Signer firmware started$    treatAsRegex=true
+    ${fresh}=    Read Device Public Key
+    Should Not Be Equal    ${fresh}    ${original}
+    Unlock Secure Element
+    Open Secure Element Menu Item    3
+    Secure Element Display Should Show    RESTORE: SHARE 1    0___ ____ ____ ____
+    ...    ____ ____ ____ ____    ____ ____ ____ ____    ____ ____ ____ ____    ____ ____ __
+    ...    ${EMPTY}    PRESS: NEXT DIGIT
+    Type Share On Secure Element    ${shares}[2]
+    Type Share On Secure Element    ${shares}[0]
+    ${start}=    Evaluate    " ".join(textwrap.wrap("${original}"[:16].upper(), 4))
+    ...    modules=textwrap
+    Secure Element Display Should Show    RESTORED KEY    PUBLIC KEY STARTS:    ${start}
+    ...    ${EMPTY}    ${SPACE}SAVE    >CANCEL    ${EMPTY}    PRESS: CHOOSE
+    Turn Encoder Clockwise
+    Press Encoder
+    Wait Until Keyword Succeeds    50x    0s    Run Then Check Secure Element Display
+    ...    KEY RESTORED    ${EMPTY}    RESTART THE DEVICE
+    Send Command And Expect    REQUEST3 ${FIELDS_B}    ERR LOCKED
+    Power Cycle
+    Wait For Line On Uart    ^INFO KEY_LOADED$    treatAsRegex=true
+    Wait For Line On Uart    ^INFO COUNTER 16777216$    treatAsRegex=true
+    Wait For Line On Uart    ^Signer firmware started$    treatAsRegex=true
+    ${restored}=    Read Device Public Key
+    Should Be Equal    ${restored}    ${original}
+    ${next}=    Approve Request    ${FIELDS_B}
+    Should Be Equal As Integers    ${next}    16777217
+
+Mistyped Share Should Be Refused And The Key Kept
+    Unlock Secure Element
+    ${original}=    Read Device Public Key
+    Open Secure Element Menu Item    2
+    @{shares}=    Read Backup Shares    5    3
+    Open Secure Element Menu Item    3
+    ${typo}=    Evaluate    $shares[1][:7] + ("0" if $shares[1][7] != "0" else "1") + $shares[1][8:]
+    Type Share On Secure Element    ${typo}
+    @{lines}=    Secure Element Display Text
+    Should Be Equal As Strings    ${lines}[0]    RESTORE: SHARE 1
+    Should Be Equal As Strings    ${lines}[6]    BAD SHARE, AGAIN
+    # Nobody finishes the restore: the idle lock ends it, nothing changed.
+    Advance Secure Element Clock    300000
+    PIN Entry Should Show    ENTER PIN    PIN: 0 _ _ _ _ _    LOCKED AFTER 5 MIN    10 TRIES LEFT
+    Power Cycle Until Signer Started
+    ${after}=    Read Device Public Key
+    Should Be Equal    ${after}    ${original}
+
+Requests Should Wait While The Menu Is Open
+    Unlock Secure Element
+    Press Encoder
+    Run Then Check Secure Element Display    MENU    ${EMPTY}    >BACK    ${SPACE}BACKUP 2 OF 3
+    ...    ${SPACE}BACKUP 3 OF 5    ${SPACE}RESTORE KEY    ${EMPTY}    PRESS: CHOOSE
+    Send Command And Expect    REQUEST3 ${FIELDS_A}    ERR BUSY
+    Press Encoder
+    Run Then Check Secure Element Display    SIGNER LAB    ${EMPTY}    READY    ${EMPTY}
+    ...    UNLOCKED    ${EMPTY}    ${EMPTY}    PRESS: MENU
+    Request Should Be Pending    ${FIELDS_A}
 
 Pending Request Should Be Shown On The Secure Element
     Request Should Be Pending    ${FIELDS_B}

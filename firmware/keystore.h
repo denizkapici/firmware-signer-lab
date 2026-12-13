@@ -26,6 +26,11 @@ enum keystore_state keystore_init(void);
 
 int keystore_ready(void);
 
+/* Replaces the key with one from `seed` (a restored backup, v0.16) and
+ * reloads it. Returns 0 if the flash write failed: the old record may be
+ * gone, and keystore_ready() is then 0. */
+int keystore_replace(const uint8_t seed[32]);
+
 /* Valid only when keystore_ready(). Points into flash. */
 const uint8_t *keystore_seed(void);
 const uint8_t *keystore_public_key(void);

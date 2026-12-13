@@ -147,7 +147,8 @@ Run Then Check Secure Element Display
 
 Secure Element Should Become Unlocked
     Wait Until Keyword Succeeds    100x    0s    Run Then Check Secure Element Display
-    ...    SIGNER LAB    ${EMPTY}    READY    ${EMPTY}    UNLOCKED
+    ...    SIGNER LAB    ${EMPTY}    READY    ${EMPTY}    UNLOCKED    ${EMPTY}    ${EMPTY}
+    ...    PRESS: MENU
 
 Set PIN On Secure Element
     [Arguments]    ${pin}
@@ -189,3 +190,63 @@ Choose Code On Secure Element
     ${clicks}=    Evaluate    (int($result.stdout) + (0 if $correct else 1)) % 4
     Turn Encoder Clockwise    ${clicks}
     Press Encoder
+
+Open Secure Element Menu Item
+    [Documentation]    From the READY screen: a press opens the menu (v0.16),
+    ...                ${item} clockwise detents move the marker
+    ...                (0 BACK, 1 BACKUP 2 OF 3, 2 BACKUP 3 OF 5, 3 RESTORE KEY),
+    ...                a press chooses.
+    [Arguments]    ${item}
+    Press Encoder
+    Run Then Check Secure Element Display    MENU    ${EMPTY}    >BACK    ${SPACE}BACKUP 2 OF 3
+    ...    ${SPACE}BACKUP 3 OF 5    ${SPACE}RESTORE KEY    ${EMPTY}    PRESS: CHOOSE
+    Turn Encoder Clockwise    ${item}
+    Press Encoder
+    Execute Command    emulation RunFor "0.100"
+
+Read Backup Shares
+    [Documentation]    Writes down the shares the secure element shows, one
+    ...                screen after the other, as a person would.
+    [Arguments]    ${count}    ${threshold}
+    @{shares}=    Create List
+    FOR    ${x}    IN RANGE    1    ${count} + 1
+        @{lines}=    Secure Element Display Text
+        Should Be Equal As Strings    ${lines}[0]    SHARE ${x} OF ${count}, NEED ${threshold}
+        ${share}=    Evaluate    " ".join($lines[1:6]).strip()
+        Should Match Regexp    ${share}    ^([0-9A-F]{4} ){18}[0-9A-F]{2}$
+        ${shares}=    Evaluate    $shares + [$share]
+        Press Encoder
+        Execute Command    emulation RunFor "0.100"
+    END
+    RETURN    ${shares}
+
+Type Share On Secure Element
+    [Documentation]    Each digit starts at 0: the shorter way round to it,
+    ...                then a press.
+    [Arguments]    ${share}
+    ${digits}=    Evaluate    [int(c, 16) for c in $share.replace(" ", "")]
+    FOR    ${digit}    IN    @{digits}
+        IF    ${digit} <= 8
+            Turn Encoder Clockwise    ${digit}
+        ELSE
+            Turn Encoder Counterclockwise    ${{16 - ${digit}}}
+        END
+        Press Encoder
+    END
+    Execute Command    emulation RunFor "0.100"
+
+Backup Shares Should Give Key
+    [Documentation]    signer-lab backup check, as on an offline computer.
+    [Arguments]    ${public_key}    @{shares}
+    ${directory}=    Evaluate    tempfile.mkdtemp(prefix="signer-backup-")    modules=tempfile
+    Evaluate    pathlib.Path($directory, "device.hex").write_text($public_key + "\\n")
+    ...    modules=pathlib
+    Evaluate    pathlib.Path($directory, "shares.txt").write_text("\\n".join($shares) + "\\n")
+    ...    modules=pathlib
+    ${result}=    Run Process    %{SIGNER_HOST_PYTHON=python3}    -m    signer_lab
+    ...    backup    check    --shares    ${directory}/shares.txt
+    ...    --public-key-file    ${directory}/device.hex
+    ...    env:PYTHONPATH=${CURDIR}/../host
+    Evaluate    shutil.rmtree($directory)    modules=shutil
+    Should Be Equal As Integers    ${result.rc}    0    ${result.stdout}${result.stderr}
+    Should Contain    ${result.stdout}    MATCHES

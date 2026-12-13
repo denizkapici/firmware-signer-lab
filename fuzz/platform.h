@@ -119,7 +119,10 @@ void fuzz_se_link_clear(void);
 /* --- secure element user interface (fuzz/ui_stub.c) ---------------------- */
 
 extern int fuzz_ui_locked;          /* input: the PIN has not been entered */
+extern int fuzz_ui_busy;            /* input: menu, backup or restore open */
 extern int fuzz_ui_fail;            /* input: ui_approval_start() fails */
+extern uint8_t fuzz_ui_restored[32];    /* input: seed of a restore */
+extern int fuzz_ui_restore_result;      /* output: ui_restore_finish() */
 extern uint32_t fuzz_ui_code;       /* output: code shown with the request */
 extern char fuzz_ui_shown[3][65];   /* output: request ID, digest, target shown */
 void fuzz_reset_ui(void);

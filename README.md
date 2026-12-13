@@ -9,7 +9,7 @@ the code the host printed, and a host client that turns that signature
 into a single-use deployment approval. Developed and tested entirely in
 simulation (Renode) and CI.
 
-> **Status: lab project (v0.15).** A secure element (a second MCU)
+> **Status: lab project (v0.16).** A secure element (a second MCU)
 > generates the device's Ed25519 key on first boot from the hardware RNG,
 > keeps it and only ever reveals the public key; the signer MCU that talks
 > to the host never holds it. The secure element also has the display, the
@@ -19,7 +19,9 @@ simulation (Renode) and CI.
 > for a target (M-of-N, for example two of three for production), and the
 > deployment target checks the approvals again before it installs; every
 > approval that is used is published in a transparency log. The host can
-> ask the device to attest which secure element firmware it runs. Every
+> ask the device to attest which secure element firmware it runs, and the
+> key can be backed up as Shamir shares on the secure element's screen and
+> restored on a new one. Every
 > signature carries a monotonic counter stored in the secure element's
 > flash. A
 > secure bootloader starts only firmware signed with the release key, and
@@ -28,7 +30,7 @@ simulation (Renode) and CI.
 > are signed (minisign-compatible) after a reviewer approves them, with
 > build provenance. In simulation the secure element is an ordinary STM32,
 > so protect a real board with read-out protection; see
-> [trusted UI](docs/trusted-ui.md), [M-of-N](docs/m-of-n.md), [deployment gate](docs/deployment-gate.md), [transparency log](docs/transparency-log.md), [secure element](docs/secure-element.md), [fault injection](docs/fault-injection.md), [key management](docs/key-management.md), the
+> [trusted UI](docs/trusted-ui.md), [M-of-N](docs/m-of-n.md), [deployment gate](docs/deployment-gate.md), [transparency log](docs/transparency-log.md), [secure element](docs/secure-element.md), [fault injection](docs/fault-injection.md), [key backup](docs/key-backup.md), [key management](docs/key-management.md), the
 > [threat model](docs/threat-model.md) and the [roadmap](docs/roadmap.md).
 
 ## How it works
@@ -79,8 +81,8 @@ in an append-only Merkle log that anyone can audit
 | [`simulation/`](simulation/) | Renode platform matching the board's pins (UART4, PD12 LED, USART3 to the secure element, which is a second simulated MCU with the I2C1 display and the encoder on PB12–PB14), with a C# model of the SSD1306 display ([`SSD1306.cs`](simulation/SSD1306.cs)). |
 | [`host/signer_lab/`](host/signer_lab/) | Python client: V3 protocol, PTY/serial transport, receipts, approval policies (M-of-N), SQLite single-use store with per-device counter tracking, CLI. |
 | [`fuzz/`](fuzz/) | libFuzzer targets with ASan/UBSan for the command handling, the secure element and its client, its PIN store and user interface, the bootloader's image check and the flash logs, on the unchanged firmware sources with simulated flash and fault injection ([fuzzing](docs/fuzzing.md)). |
-| [`tests/`](tests/) | 208 Python unit tests (including the bootloader's C verifier and its fault-hardening seal, the attestation message, the approval screen built for the host, the policy parser, M-of-N acceptance, the deployment gate and the transparency log's Merkle proofs); 74 Robot Framework tests in Renode, with the signer MCU and the secure element as two machines, and two complete boards for M-of-N and the gated deployment (PIN entry, lockout, idle lock and wipe, approval by choosing the code, screen contents, display failures, secure boot accept/reject paths, A/B update, rollback and downgrade refusal, firmware behaviour, key generation and persistence, counter persistence, rotation and torn writes, end-to-end host ↔ firmware, attestation, Ed25519 on Cortex-M4). |
-| [`docs/`](docs/) | [Protocol](docs/protocol.md), [trusted UI](docs/trusted-ui.md), [M-of-N](docs/m-of-n.md), [deployment gate](docs/deployment-gate.md), [transparency log](docs/transparency-log.md), [secure boot](docs/secure-boot.md), [secure element](docs/secure-element.md), [fault injection](docs/fault-injection.md), [releases](docs/release.md), [fuzzing](docs/fuzzing.md), [key management](docs/key-management.md), [threat model](docs/threat-model.md), [roadmap](docs/roadmap.md). |
+| [`tests/`](tests/) | 226 Python unit tests (including the bootloader's C verifier and its fault-hardening seal, the attestation message, the key backup shares in C and Python, the firmware's 64-bit division, the approval screen built for the host, the policy parser, M-of-N acceptance, the deployment gate and the transparency log's Merkle proofs); 77 Robot Framework tests in Renode, with the signer MCU and the secure element as two machines, and two complete boards for M-of-N and the gated deployment (PIN entry, lockout, idle lock and wipe, approval by choosing the code, screen contents, display failures, secure boot accept/reject paths, A/B update, rollback and downgrade refusal, firmware behaviour, key generation and persistence, counter persistence, rotation and torn writes, end-to-end host ↔ firmware, attestation, key backup and restore, Ed25519 on Cortex-M4). |
+| [`docs/`](docs/) | [Protocol](docs/protocol.md), [trusted UI](docs/trusted-ui.md), [M-of-N](docs/m-of-n.md), [deployment gate](docs/deployment-gate.md), [transparency log](docs/transparency-log.md), [secure boot](docs/secure-boot.md), [secure element](docs/secure-element.md), [fault injection](docs/fault-injection.md), [key backup](docs/key-backup.md), [releases](docs/release.md), [fuzzing](docs/fuzzing.md), [key management](docs/key-management.md), [threat model](docs/threat-model.md), [roadmap](docs/roadmap.md). |
 
 ## Quick start
 
@@ -220,6 +222,9 @@ Actions are pinned to commit SHAs and kept up to date by Dependabot.
   replaced firmware that can use the key can claim any measurement
   (threat T16). The fault campaign models one skipped instruction in
   the bootloader, in Renode, not real glitches (threat T12).
+- Key backup shares (v0.16) are the key: whoever holds enough of them can
+  sign, and anyone who watches the screen during a backup sees them
+  (threat T17). The secure element's 32 KB code area is nearly full.
 - The deployment workflow needs a self-hosted runner with the devices
   attached; it cannot run in CI and was tested through its scripts (unit
   tests and two Renode boards), not on real hardware.

@@ -1,6 +1,7 @@
 """Command line interface: python -m signer_lab <command> ..."""
 
 import argparse
+import itertools
 import json
 import math
 import secrets
@@ -9,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import firmware_image, firmware_update, gate, minisign, tlog
+from . import firmware_image, firmware_update, gate, minisign, shamir, tlog
 from .keys import key_id, load_trusted_key, parse_public_key, save_public_key
 from .policy import load_policy
 from .protocol import (
@@ -113,6 +114,36 @@ def command_attest(args):
         print(f"MISMATCH: {args.expect_image} measures {expected}")
         return EXIT_NOT_APPROVED
     print(f"MATCHES {args.expect_image}")
+    return EXIT_OK
+
+
+def command_backup_check(args):
+    """Check key backup shares (v0.16) on an offline computer: each share's
+    check digits, and that every `threshold` of them give the enrolled key
+    back. The seed itself is never printed."""
+    key = trusted_key(args)
+    text = sys.stdin.read() if str(args.shares) == "-" else args.shares.read_text()
+    shares = []
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            shares.append(shamir.Share.decode(line))
+        except ValueError as error:
+            raise ValueError(f"line {number}: {error}") from error
+        print(f"Share {shares[-1].x}: check OK")
+    if not shares:
+        raise ValueError("No shares given.")
+    threshold = shares[0].threshold
+    if len(shares) < threshold:
+        raise ValueError(f"This backup needs {threshold} shares, {len(shares)} given.")
+    for group in itertools.combinations(shares, threshold):
+        numbers = "+".join(str(share.x) for share in group)
+        if shamir.public_key(shamir.combine(list(group))) != key:
+            print(f"MISMATCH: shares {numbers} do not give the enrolled key")
+            return EXIT_NOT_APPROVED
+        print(f"Shares {numbers}: the enrolled key")
+    print(f"MATCHES {key_id(key)}")
     return EXIT_OK
 
 
@@ -696,6 +727,18 @@ def build_parser():
     log_audit.add_argument("--log-key", type=Path, required=True)
     log_audit.add_argument("--policy", type=Path, required=True)
     log_audit.set_defaults(handler=command_log_audit)
+
+    backup = commands.add_parser("backup", help="key backup shares (Shamir, v0.16)")
+    backup_commands = backup.add_subparsers(dest="backup_command", required=True)
+    backup_check = backup_commands.add_parser(
+        "check", help="check shares written down from the device (offline!)"
+    )
+    backup_check.add_argument(
+        "--shares", type=Path, required=True,
+        help="file with one share per line as the device shows it, or - for stdin",
+    )
+    add_trust_options(backup_check)
+    backup_check.set_defaults(handler=command_backup_check)
 
     policy = commands.add_parser("policy", help="approval policies (M-of-N)")
     policy_commands = policy.add_subparsers(dest="policy_command", required=True)

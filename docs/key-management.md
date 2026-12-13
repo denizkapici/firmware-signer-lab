@@ -126,7 +126,9 @@ prepared counter log build one with `tests/make_counter_log.py`.
   `st-flash write`, or updating over the UART (`signer-lab firmware
   update`), erases only the sectors the image covers; the counter and the
   key in sectors 2–4 survive. A mass erase destroys both: the device must be
-  enrolled again (and its counter restarts at 1 under a new key).
+  enrolled again (and its counter restarts at 1 under a new key), unless
+  the key is restored from a backup ([key-backup.md](key-backup.md); the
+  counter then continues from 2^24).
 - Enable read-out protection after enrolment, otherwise anyone with SWD
   access can read the seed:
 

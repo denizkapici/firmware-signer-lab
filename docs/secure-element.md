@@ -63,7 +63,7 @@ signer MCU is the only client; see `firmware/se/se_protocol.h`.
 | Request | Reply |
 | --- | --- |
 | `INFO` | `SE <GENERATED\|LOADED\|CORRUPT\|FAILED> <counter> <public key hex \| ->` |
-| `REQUEST <request_id> <digest> <target> <expires_at>` | `PENDING`: the request and four codes are on the display. Refused with `ERR LOCKED` (PIN not entered), `ERR BUSY`, `ERR NO_KEY`, `ERR INVALID_REQUEST` or `ERR UI_FAILURE` (the display cannot show it). |
+| `REQUEST <request_id> <digest> <target> <expires_at>` | `PENDING`: the request and four codes are on the display. Refused with `ERR LOCKED` (PIN not entered, or a restored key waits for the restart), `ERR BUSY` (an approval is pending, or the menu is open), `ERR NO_KEY`, `ERR INVALID_REQUEST` or `ERR UI_FAILURE` (the display cannot show it). |
 | `CANCEL` | `CANCELLED`, or `ERR NOT_PENDING` (also when the outcome was already sent) |
 | `ATTEST <nonce>` | `ATTESTED <measurement> <counter> <signature>` (v0.15, see [Attestation](#attestation)), or `ERR NO_KEY` |
 | anything else | `ERR UNKNOWN_COMMAND` or `ERR TOO_LONG` |
@@ -142,6 +142,10 @@ MATCHES firmware/build/secure-element.bin
    chose (no replay of an old answer), and with `--expect-image` compares
    the measurement with the BLAKE2b-256 of a release file. A different
    image exits with status 2 (`MISMATCH`).
+
+Since v0.16 the key can also be backed up as Shamir shares and restored,
+on the secure element's own display and encoder only; no link command
+reads or writes the key ([key-backup.md](key-backup.md)).
 
 What it shows: the device that holds the enrolled key says, now, that it
 runs this image. What it does not show: a secure element whose firmware
