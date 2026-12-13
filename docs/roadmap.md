@@ -228,10 +228,27 @@ Renode and CI. Threat numbers refer to [threat-model.md](threat-model.md).
 - Not yet: shares of the release and log keys; a bigger code area for the
   secure element (about 700 bytes of 32 KB left).
 
+## 4j. Formal verification — done (v0.17) (T7, T3, T5)
+
+- TLA+ model of the approval protocol (`specs/Approval.tla`) with an
+  attacker-controlled host: TLC checks that only approved operations are
+  signed and deployed, each once, with a quorum and in the log. The same
+  model without the deployment gate must show the rollback attack (T7),
+  and does ([formal-verification.md](formal-verification.md)).
+- CBMC proofs: `image_verify` (no read outside the slot; OK only with a
+  good signature, then sealed), `signer_validate_request` (accepted
+  requests have the documented format), Shamir (any two shares give the
+  secret back). Each proof was checked to fail on a broken copy.
+- Both run in the *Static analysis* job with pinned TLC and CBMC releases.
+- Changed from the plan: the state machines of the user interface and the
+  counter are left to fuzzing; CBMC on them needs much smaller bounds than
+  would mean anything.
+- Also: the release workflow tries the provenance attestation up to three
+  times (Sigstore outages); a Renode test that failed one run in 256
+  (a fixed byte written over a random seed) now flips the byte.
+
 ## Plan (one version per step)
 
-- **v0.17 Formal verification:** TLA+ model of the approval protocol and
-  CBMC proofs of the state machines, checked in CI.
 - **v0.18 Supply chain:** reproducible builds, SBOM, OpenSSF Scorecard.
 - **v0.19 Web dashboard:** pending requests, codes and the audit log.
 - **Board revision B:** OLED header, secure element MCU and its link,
