@@ -23,7 +23,7 @@ jobs:
   static-analysis:
     name: Static analysis
     runs-on: ubuntu-22.04
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -46,6 +46,14 @@ jobs:
 
       - name: ruff (host client, tests, fuzz seeds, scripts)
         run: python3 -m ruff check host tests fuzz scripts
+
+      # TLA+ model of the approval protocol and CBMC proofs of the C code
+      # (docs/formal-verification.md). Java comes with the runner image.
+      - name: Install TLC and CBMC (pinned upstream releases)
+        run: ./scripts/install-formal-tools.sh "$RUNNER_TEMP/formal"
+
+      - name: Model-check the protocol, prove the C code
+        run: ./scripts/check-formal.sh "$RUNNER_TEMP/formal"
 
   fuzz:
     name: Fuzz the firmware (libFuzzer, ASan, UBSan)
