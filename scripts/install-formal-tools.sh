@@ -49,4 +49,6 @@ mkdir -p "$DESTINATION"
 mv "$WORK/tla2tools.jar" "$DESTINATION/"
 dpkg-deb -x "$WORK/cbmc.deb" "$DESTINATION/cbmc"
 "$DESTINATION/cbmc/usr/bin/cbmc" --version
-java -cp "$DESTINATION/tla2tools.jar" tlc2.TLC -h 2>&1 | grep -m 1 'Version'
+# TLC exits with 1 after printing its help, so read the version from the text.
+TLC_HELP="$(java -cp "$DESTINATION/tla2tools.jar" tlc2.TLC -h 2>&1 || true)"
+grep -m 1 'Version' <<<"$TLC_HELP"
