@@ -59,8 +59,9 @@ never prints the key. Use an offline computer: it does hold the key in its
 memory for a moment.
 
 The menu opens only while the device is unlocked, and the idle lock (5
-minutes) ends a backup and forgets it. While the menu is open the secure
-element answers requests with `ERR BUSY`.
+minutes) ends a backup and forgets it. So does a share the display cannot
+show (BACKUP FAILED): a press never moves on to a share nobody saw. While
+the menu is open the secure element answers requests with `ERR BUSY`.
 
 ## Restoring
 

@@ -102,13 +102,21 @@ replayed on every run, so the bug cannot come back unnoticed.
   approval as rejected. Regression input:
   `fuzz/corpus/fuzz_ui/display-fails-while-choosing`; Renode test
   *Display Failure During An Approval Should Reject The Request*.
-- **A check that mixed two backups** (`fuzz_ui`, in the fuzzer's own
-  check, found by the v0.18.0 release run; the firmware was right). The
-  check combined the last shares it had seen of a backup. With the display
-  failing, a second backup was started and advanced unseen; its share 3
-  was then combined with share 2 of the first backup, whose random rows
-  were different. Any other screen now ends a backup for the check.
-  Regression input: `fuzz/corpus/fuzz_ui/backup-display-fails-between-backups`.
+- **A backup that went on unseen** (`fuzz_ui`, found by the v0.18.0
+  release run; fixed before v0.18.0 was published). When the display
+  stopped working during a key backup, a press still moved on to the next
+  share, which nobody could see. In the case found, the backup ended
+  unseen, a new one was started blindly, and when the display came back
+  it showed share 3 of the new backup after share 1 of the old one: two
+  shares from different random rows, which do not combine. Like a turn
+  during an approval (above), a share the display cannot show now ends
+  the backup (BACKUP FAILED). The fuzzer's own check was also tightened
+  twice: it used to tell shares apart by their title, so a new backup's
+  share 1 looked like the old one's; it now looks at every frame and
+  starts over when one went by unseen or another screen came. Regression
+  inputs: `fuzz/corpus/fuzz_ui/backup-display-fails-between-backups`,
+  `backup-display-fails-across-backups`,
+  `backup-same-title-after-display-failure`.
 - **Idle time counted from the wrong moment** (`fuzz_ui`, while developing
   the idle lock of v0.12, before it was released). The first version
   noted activity at the next `ui_poll()` call rather than when it
