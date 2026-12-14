@@ -171,6 +171,9 @@ signer-lab approve --operation OP --port P --public-key-file KEY --receipt-out R
 signer-lab accept  FILE --receipt R1 --receipt R2 ... --database DB --target T --policy POLICY [--receipt-out Q]
 signer-lab verify  FILE --receipt Q [--target T] --policy POLICY
 signer-lab policy check POLICY
+
+# Read-only status page (v0.19, see dashboard.md)
+signer-lab dashboard --database DB [--policy POLICY] [--log DIR --log-key KEY] [--gate-state FILE]
 ```
 
 `approve` registers the operation in SQLite, sends

@@ -9,7 +9,7 @@ the code the host printed, and a host client that turns that signature
 into a single-use deployment approval. Developed and tested entirely in
 simulation (Renode) and CI.
 
-> **Status: lab project (v0.18).** A secure element (a second MCU)
+> **Status: lab project (v0.19).** A secure element (a second MCU)
 > generates the device's Ed25519 key on first boot from the hardware RNG,
 > keeps it and only ever reveals the public key; the signer MCU that talks
 > to the host never holds it. The secure element also has the display, the
@@ -24,7 +24,8 @@ simulation (Renode) and CI.
 > restored on a new one. A TLA+ model of the protocol and CBMC proofs of
 > the bootloader's check and other C code run in CI. Releases are
 > reproducible (anyone can rebuild them and compare the bytes) and carry
-> an SBOM. Every
+> an SBOM. A read-only web dashboard shows what is waiting, what was
+> approved and what the log and the deployment targets saw. Every
 > signature carries a monotonic counter stored in the secure element's
 > flash. A
 > secure bootloader starts only firmware signed with the release key, and
@@ -33,7 +34,7 @@ simulation (Renode) and CI.
 > are signed (minisign-compatible) after a reviewer approves them, with
 > build provenance. In simulation the secure element is an ordinary STM32,
 > so protect a real board with read-out protection; see
-> [trusted UI](docs/trusted-ui.md), [M-of-N](docs/m-of-n.md), [deployment gate](docs/deployment-gate.md), [transparency log](docs/transparency-log.md), [secure element](docs/secure-element.md), [fault injection](docs/fault-injection.md), [key backup](docs/key-backup.md), [formal verification](docs/formal-verification.md), [supply chain](docs/supply-chain.md), [key management](docs/key-management.md), the
+> [trusted UI](docs/trusted-ui.md), [M-of-N](docs/m-of-n.md), [deployment gate](docs/deployment-gate.md), [transparency log](docs/transparency-log.md), [secure element](docs/secure-element.md), [fault injection](docs/fault-injection.md), [key backup](docs/key-backup.md), [formal verification](docs/formal-verification.md), [supply chain](docs/supply-chain.md), [dashboard](docs/dashboard.md), [key management](docs/key-management.md), the
 > [threat model](docs/threat-model.md) and the [roadmap](docs/roadmap.md).
 
 ## How it works
@@ -85,8 +86,8 @@ in an append-only Merkle log that anyone can audit
 | [`host/signer_lab/`](host/signer_lab/) | Python client: V3 protocol, PTY/serial transport, receipts, approval policies (M-of-N), SQLite single-use store with per-device counter tracking, CLI. |
 | [`fuzz/`](fuzz/) | libFuzzer targets with ASan/UBSan for the command handling, the secure element and its client, its PIN store and user interface, the bootloader's image check and the flash logs, on the unchanged firmware sources with simulated flash and fault injection ([fuzzing](docs/fuzzing.md)). |
 | [`specs/`](specs/), [`verification/`](verification/) | TLA+ model of the approval protocol (checked with TLC) and CBMC proofs of the bootloader's image check, the request validator and the Shamir code ([formal verification](docs/formal-verification.md)). |
-| [`tests/`](tests/) | 233 Python unit tests (including the bootloader's C verifier and its fault-hardening seal, the attestation message, the key backup shares in C and Python, the firmware's 64-bit division, the approval screen built for the host, the policy parser, M-of-N acceptance, the deployment gate and the transparency log's Merkle proofs); 77 Robot Framework tests in Renode, with the signer MCU and the secure element as two machines, and two complete boards for M-of-N and the gated deployment (PIN entry, lockout, idle lock and wipe, approval by choosing the code, screen contents, display failures, secure boot accept/reject paths, A/B update, rollback and downgrade refusal, firmware behaviour, key generation and persistence, counter persistence, rotation and torn writes, end-to-end host ↔ firmware, attestation, key backup and restore, Ed25519 on Cortex-M4). |
-| [`docs/`](docs/) | [Protocol](docs/protocol.md), [trusted UI](docs/trusted-ui.md), [M-of-N](docs/m-of-n.md), [deployment gate](docs/deployment-gate.md), [transparency log](docs/transparency-log.md), [secure boot](docs/secure-boot.md), [secure element](docs/secure-element.md), [fault injection](docs/fault-injection.md), [key backup](docs/key-backup.md), [formal verification](docs/formal-verification.md), [supply chain](docs/supply-chain.md), [releases](docs/release.md), [fuzzing](docs/fuzzing.md), [key management](docs/key-management.md), [threat model](docs/threat-model.md), [roadmap](docs/roadmap.md). |
+| [`tests/`](tests/) | 244 Python unit tests (including the bootloader's C verifier and its fault-hardening seal, the attestation message, the key backup shares in C and Python, the firmware's 64-bit division, the approval screen built for the host, the policy parser, M-of-N acceptance, the deployment gate and the transparency log's Merkle proofs); 77 Robot Framework tests in Renode, with the signer MCU and the secure element as two machines, and two complete boards for M-of-N and the gated deployment (PIN entry, lockout, idle lock and wipe, approval by choosing the code, screen contents, display failures, secure boot accept/reject paths, A/B update, rollback and downgrade refusal, firmware behaviour, key generation and persistence, counter persistence, rotation and torn writes, end-to-end host ↔ firmware, attestation, key backup and restore, Ed25519 on Cortex-M4). |
+| [`docs/`](docs/) | [Protocol](docs/protocol.md), [trusted UI](docs/trusted-ui.md), [M-of-N](docs/m-of-n.md), [deployment gate](docs/deployment-gate.md), [transparency log](docs/transparency-log.md), [secure boot](docs/secure-boot.md), [secure element](docs/secure-element.md), [fault injection](docs/fault-injection.md), [key backup](docs/key-backup.md), [formal verification](docs/formal-verification.md), [supply chain](docs/supply-chain.md), [dashboard](docs/dashboard.md), [releases](docs/release.md), [fuzzing](docs/fuzzing.md), [key management](docs/key-management.md), [threat model](docs/threat-model.md), [roadmap](docs/roadmap.md). |
 
 ## Quick start
 
@@ -181,6 +182,15 @@ once and confirmed; the device key and counter are kept):
 ./scripts/signer-lab firmware update --port /tmp/signer-uart \
   --slot-a firmware/build/signer-slot-a.bin --slot-b /tmp/slot-b-v2.bin
 # UPDATED slot A v1 -> slot B v2 (minimum now 2)
+```
+
+### Status page
+
+After some approvals, a read-only page on `http://localhost:8765/` (see
+[dashboard](docs/dashboard.md)):
+
+```bash
+./scripts/signer-lab dashboard --database /tmp/approvals.sqlite3
 ```
 
 ## CI
