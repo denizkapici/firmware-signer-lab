@@ -72,8 +72,27 @@ The bootloader now:
 
 | Bootloader | Instructions | Refused | Crashed | Bypassed |
 | --- | --- | --- | --- | --- |
-| v0.14 | 358 | 317 | 40 | 1 |
-| v0.15 | 356 | 333 | 23 | **0** |
+| v0.14 (GCC 13) | 358 | 317 | 40 | 1 |
+| v0.15 (GCC 13) | 356 | 333 | 23 | **0** |
+| v0.15 (GCC 10, the release compiler) | 369 | 345 | 23 | 1 |
+| v0.18 (GCC 10) | 392 | 368 | 24 | **0** |
+| v0.18 (GCC 13) | 379 | 356 | 23 | **0** |
+
+### The compiler matters (v0.18)
+
+The v0.15 numbers came from a build with GCC 13. Releases and the weekly
+campaign in CI use Ubuntu 22.04's GCC 10. Built with that compiler, the
+same source had one bypass again: GCC 10 placed the `return
+IMAGE_BAD_SIGNATURE` of the first check directly before the `return
+IMAGE_OK` at the end of `image_verify`. Skipping that one branch fell
+through into "OK". The seal still held, since the image was never started,
+but the bootloader reported `BOOT SLOT A OK` for a badly signed image.
+
+`check_slot` now accepts `IMAGE_OK` only together with a valid seal, and
+reports anything else as a bad signature. That does not depend on how a
+compiler lays out `image_verify`. Lessons: run the campaign on the binary
+you ship, and check results that rely on code layout with every compiler
+in use.
 
 The hardening also has unit tests: the bootloader's verifier, compiled
 for the host (`tests/test_firmware_image.py`), must seal a good image and
