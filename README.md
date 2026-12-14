@@ -9,7 +9,7 @@ the code the host printed, and a host client that turns that signature
 into a single-use deployment approval. Developed and tested entirely in
 simulation (Renode) and CI.
 
-> **Status: lab project (v0.17).** A secure element (a second MCU)
+> **Status: lab project (v0.18).** A secure element (a second MCU)
 > generates the device's Ed25519 key on first boot from the hardware RNG,
 > keeps it and only ever reveals the public key; the signer MCU that talks
 > to the host never holds it. The secure element also has the display, the
@@ -22,7 +22,9 @@ simulation (Renode) and CI.
 > ask the device to attest which secure element firmware it runs, and the
 > key can be backed up as Shamir shares on the secure element's screen and
 > restored on a new one. A TLA+ model of the protocol and CBMC proofs of
-> the bootloader's check and other C code run in CI. Every
+> the bootloader's check and other C code run in CI. Releases are
+> reproducible (anyone can rebuild them and compare the bytes) and carry
+> an SBOM. Every
 > signature carries a monotonic counter stored in the secure element's
 > flash. A
 > secure bootloader starts only firmware signed with the release key, and
@@ -31,7 +33,7 @@ simulation (Renode) and CI.
 > are signed (minisign-compatible) after a reviewer approves them, with
 > build provenance. In simulation the secure element is an ordinary STM32,
 > so protect a real board with read-out protection; see
-> [trusted UI](docs/trusted-ui.md), [M-of-N](docs/m-of-n.md), [deployment gate](docs/deployment-gate.md), [transparency log](docs/transparency-log.md), [secure element](docs/secure-element.md), [fault injection](docs/fault-injection.md), [key backup](docs/key-backup.md), [formal verification](docs/formal-verification.md), [key management](docs/key-management.md), the
+> [trusted UI](docs/trusted-ui.md), [M-of-N](docs/m-of-n.md), [deployment gate](docs/deployment-gate.md), [transparency log](docs/transparency-log.md), [secure element](docs/secure-element.md), [fault injection](docs/fault-injection.md), [key backup](docs/key-backup.md), [formal verification](docs/formal-verification.md), [supply chain](docs/supply-chain.md), [key management](docs/key-management.md), the
 > [threat model](docs/threat-model.md) and the [roadmap](docs/roadmap.md).
 
 ## How it works
@@ -83,8 +85,8 @@ in an append-only Merkle log that anyone can audit
 | [`host/signer_lab/`](host/signer_lab/) | Python client: V3 protocol, PTY/serial transport, receipts, approval policies (M-of-N), SQLite single-use store with per-device counter tracking, CLI. |
 | [`fuzz/`](fuzz/) | libFuzzer targets with ASan/UBSan for the command handling, the secure element and its client, its PIN store and user interface, the bootloader's image check and the flash logs, on the unchanged firmware sources with simulated flash and fault injection ([fuzzing](docs/fuzzing.md)). |
 | [`specs/`](specs/), [`verification/`](verification/) | TLA+ model of the approval protocol (checked with TLC) and CBMC proofs of the bootloader's image check, the request validator and the Shamir code ([formal verification](docs/formal-verification.md)). |
-| [`tests/`](tests/) | 226 Python unit tests (including the bootloader's C verifier and its fault-hardening seal, the attestation message, the key backup shares in C and Python, the firmware's 64-bit division, the approval screen built for the host, the policy parser, M-of-N acceptance, the deployment gate and the transparency log's Merkle proofs); 77 Robot Framework tests in Renode, with the signer MCU and the secure element as two machines, and two complete boards for M-of-N and the gated deployment (PIN entry, lockout, idle lock and wipe, approval by choosing the code, screen contents, display failures, secure boot accept/reject paths, A/B update, rollback and downgrade refusal, firmware behaviour, key generation and persistence, counter persistence, rotation and torn writes, end-to-end host ↔ firmware, attestation, key backup and restore, Ed25519 on Cortex-M4). |
-| [`docs/`](docs/) | [Protocol](docs/protocol.md), [trusted UI](docs/trusted-ui.md), [M-of-N](docs/m-of-n.md), [deployment gate](docs/deployment-gate.md), [transparency log](docs/transparency-log.md), [secure boot](docs/secure-boot.md), [secure element](docs/secure-element.md), [fault injection](docs/fault-injection.md), [key backup](docs/key-backup.md), [formal verification](docs/formal-verification.md), [releases](docs/release.md), [fuzzing](docs/fuzzing.md), [key management](docs/key-management.md), [threat model](docs/threat-model.md), [roadmap](docs/roadmap.md). |
+| [`tests/`](tests/) | 233 Python unit tests (including the bootloader's C verifier and its fault-hardening seal, the attestation message, the key backup shares in C and Python, the firmware's 64-bit division, the approval screen built for the host, the policy parser, M-of-N acceptance, the deployment gate and the transparency log's Merkle proofs); 77 Robot Framework tests in Renode, with the signer MCU and the secure element as two machines, and two complete boards for M-of-N and the gated deployment (PIN entry, lockout, idle lock and wipe, approval by choosing the code, screen contents, display failures, secure boot accept/reject paths, A/B update, rollback and downgrade refusal, firmware behaviour, key generation and persistence, counter persistence, rotation and torn writes, end-to-end host ↔ firmware, attestation, key backup and restore, Ed25519 on Cortex-M4). |
+| [`docs/`](docs/) | [Protocol](docs/protocol.md), [trusted UI](docs/trusted-ui.md), [M-of-N](docs/m-of-n.md), [deployment gate](docs/deployment-gate.md), [transparency log](docs/transparency-log.md), [secure boot](docs/secure-boot.md), [secure element](docs/secure-element.md), [fault injection](docs/fault-injection.md), [key backup](docs/key-backup.md), [formal verification](docs/formal-verification.md), [supply chain](docs/supply-chain.md), [releases](docs/release.md), [fuzzing](docs/fuzzing.md), [key management](docs/key-management.md), [threat model](docs/threat-model.md), [roadmap](docs/roadmap.md). |
 
 ## Quick start
 
@@ -196,7 +198,9 @@ Every push and pull request runs, on GitHub Actions:
   tampered-image rejection, enrolment and a real approval over a PTY;
 - offline verification of the receipt produced by that test, with the
   public key the simulated device generated;
-- a dry run of the release script with a throwaway key;
+- a dry run of the release script with a throwaway key, a second build in
+  another directory that must give the same bytes, and a rebuild of the
+  dry-run release without its key ([supply chain](docs/supply-chain.md));
 - 60 s of fuzzing per target with libFuzzer, ASan and UBSan, plus the
   committed regression inputs (a longer run every week, together with
   the bootloader's [fault campaign](docs/fault-injection.md)).
@@ -204,9 +208,11 @@ Every push and pull request runs, on GitHub Actions:
 Pushing a `vX.Y.Z` tag runs the [release workflow](docs/release.md): the
 full CI, then, after a reviewer approves the `release` environment,
 signing with the release key, minisign signatures, a provenance
-attestation and a GitHub Release.
+attestation and a GitHub Release, and finally an independent rebuild of
+the published release on a fresh runner.
 
 Actions are pinned to commit SHAs and kept up to date by Dependabot.
+OpenSSF Scorecard checks the repository's practices on `main` and weekly.
 
 ## Limitations
 

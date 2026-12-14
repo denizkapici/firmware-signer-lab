@@ -16,6 +16,8 @@ For tag `vX.Y.Z` (example: `v0.7.0`):
 | `signer-lab-vX.Y.Z-secure-element.bin` / `.elf` | Secure element firmware ([secure-element.md](secure-element.md)). Flash at `0x08000000` of the secure element MCU. |
 | `signer-lab-vX.Y.Z-firmware-public-key.hex` | Firmware image public key (copy of `keys/firmware-release.pub`). |
 | `signer-lab-vX.Y.Z-release.minisign.pub` | minisign public key (copy of `keys/release.minisign.pub`). |
+| `signer-lab-vX.Y.Z-buildinfo.txt` | Commit, compiler, linker and tool versions the release was built with (v0.18). |
+| `signer-lab-vX.Y.Z-sbom.spdx.json` | Software bill of materials, SPDX 2.3 (v0.18, [supply-chain.md](supply-chain.md)). |
 | `SHA256SUMS` | SHA-256 of every file above. |
 | `*.minisig` | minisign signature of every file, including `SHA256SUMS`. |
 
@@ -47,6 +49,10 @@ sha256sum --check --ignore-missing SHA256SUMS
 
 # Build provenance (which workflow, commit and tag produced the file):
 gh attestation verify signer-lab-v0.7.0-slot-a.bin -R denizkapici/firmware-signer-lab
+
+# Rebuild from source, without the key, and compare the bytes (v0.18;
+# needs the compiler named in the buildinfo file, see supply-chain.md):
+./scripts/reproduce-release.sh v0.18.0 DIRECTORY_WITH_THE_RELEASE
 ```
 
 The signed trusted comment of every signature records the file name and
@@ -152,6 +158,7 @@ RELEASE_PUBLIC_KEYS="$T/keys" FIRMWARE_RELEASE_KEY_FILE="$T/release.key" \
   rights on the repository can change the environment rules or the
   workflow; protect the account with two-factor authentication and keep
   `main` protected so workflow changes go through a reviewed pull request.
-- The build is not bit-for-bit reproducible yet; the provenance
-  attestation records how it was built but does not let a third party
-  rebuild the same bytes.
+- Since v0.18 the build is reproducible: anyone with the same compiler can
+  rebuild a release from its tag and compare the bytes, and the release
+  workflow does so on a fresh runner after publishing
+  ([supply-chain.md](supply-chain.md)).

@@ -226,7 +226,7 @@ Renode and CI. Threat numbers refer to [threat-model.md](threat-model.md).
   key offline. C and Python implementations checked against each other;
   `fuzz_ui` checks every share shown and every saved restore.
 - Not yet: shares of the release and log keys; a bigger code area for the
-  secure element (about 700 bytes of 32 KB left).
+  secure element (about 500 bytes of 32 KB left with CI's GCC 10.3).
 
 ## 4j. Formal verification — done (v0.17) (T7, T3, T5)
 
@@ -247,9 +247,29 @@ Renode and CI. Threat numbers refer to [threat-model.md](threat-model.md).
   times (Sigstore outages); a Renode test that failed one run in 256
   (a fixed byte written over a random seed) now flips the byte.
 
+## 4k. Supply chain — done (v0.18) (T18)
+
+- Reproducible firmware: every CI run builds twice in different
+  directories and compares every output; `-ffile-prefix-map` removed the
+  build directory from the `.elf` files.
+- `scripts/reproduce-release.sh` rebuilds a release from its tag with
+  only the public key (`FIRMWARE_PUBLIC_KEY_FILE`) and compares it bit
+  for bit (`signer-lab firmware compare` for the signed slots); CI does it
+  with the dry-run release, the release workflow on a fresh runner after
+  publishing ([supply-chain.md](supply-chain.md)).
+- Releases carry a signed buildinfo (commit, tool versions) and an SPDX
+  2.3 SBOM (`scripts/make-sbom.py`).
+- OpenSSF Scorecard runs on `main` and weekly; findings in code scanning.
+- Building with the release compiler (GCC 10) showed two things the GCC 13
+  builds had hidden: the assembler kept the build path in `startup.s`'s
+  debug information, and the fault campaign found one bypass again (an
+  OK return reachable by one skip). `check_slot` now requires the seal
+  with `IMAGE_OK` ([fault-injection.md](fault-injection.md)).
+- Not yet: a rebuild on other infrastructure, hash-pinned Python
+  dependencies.
+
 ## Plan (one version per step)
 
-- **v0.18 Supply chain:** reproducible builds, SBOM, OpenSSF Scorecard.
 - **v0.19 Web dashboard:** pending requests, codes and the audit log.
 - **Board revision B:** OLED header, secure element MCU and its link,
   encoder, USB device, reverse-polarity and ESD protection, mounting

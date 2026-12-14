@@ -129,6 +129,11 @@ jobs:
 
           minisign key ID: \`$KEY_ID\` (keys/release.minisign.pub in the repository).
           See docs/release.md for details.
+
+          Rebuild it yourself and compare the bytes (no key needed; the same
+          compiler as in the buildinfo file): \`scripts/reproduce-release.sh
+          $GITHUB_REF_NAME DIRECTORY\`, see docs/supply-chain.md. The
+          bill of materials is signer-lab-$GITHUB_REF_NAME-sbom.spdx.json.
           EOF
 
       - name: Publish the GitHub Release
@@ -138,3 +143,38 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* \
             --verify-tag --title "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
+
+  # An independent rebuild on a fresh runner, from the published files and
+  # the tag only: no key, no artefacts of the job above (v0.18).
+  reproduce:
+    name: Reproduce the published release
+    needs: release
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-none-eabi binutils-arm-none-eabi python3-venv
+          python3 -m venv "$RUNNER_TEMP/signer-host-venv"
+          HOST_PYTHON="$RUNNER_TEMP/signer-host-venv/bin/python"
+          "$HOST_PYTHON" -m pip install --only-binary=:all: -r requirements/host.txt
+          printf 'SIGNER_HOST_PYTHON=%s\n' "$HOST_PYTHON" >> "$GITHUB_ENV"
+
+      - name: Download the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/published"
+
+      - name: Rebuild from the tag and compare
+        run: ./scripts/reproduce-release.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/published"

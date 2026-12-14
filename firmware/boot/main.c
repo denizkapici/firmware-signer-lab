@@ -126,6 +126,12 @@ static enum image_status check_slot(uint32_t slot, uint32_t min_version,
     info->seal = 0u;    /* no seal left over from the other slot */
     status = image_verify((const uint8_t *)slot_address(slot), slot_address(slot),
                           SLOT_SIZE, firmware_public_key, info);
+    /* OK without the seal: a skipped instruction inside image_verify fell
+     * through to its OK return (the campaign found one with GCC 10, v0.18).
+     * Then it is not OK. */
+    if (status == IMAGE_OK && info->seal != (IMAGE_SEAL ^ info->entry)) {
+        status = IMAGE_BAD_SIGNATURE;
+    }
     if (status == IMAGE_OK && info->version < min_version) {
         status = IMAGE_TOO_OLD;
     }

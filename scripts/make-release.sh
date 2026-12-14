@@ -100,14 +100,39 @@ if bootloader.count(key) != 1:
 print("Bootloader contains the release public key.")
 PY
 
-# 5. Checksums and minisign signatures --------------------------------------
+# 5. Build information and SBOM (v0.18) --------------------------------------
+# What a rebuild needs to match (scripts/reproduce-release.sh compares the
+# tool lines) and what went into the release (SPDX).
 TIMESTAMP="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}"
+{
+    printf 'tag: %s\n' "$TAG"
+    printf 'commit: %s\n' "$(git rev-parse HEAD)"
+    if git diff --quiet HEAD --; then
+        printf 'tree: clean\n'
+    else
+        printf 'tree: modified (not reproducible from the commit)\n'
+    fi
+    printf 'source-date-epoch: %s\n' "$TIMESTAMP"
+    printf 'arm-none-eabi-gcc: %s\n' "$(arm-none-eabi-gcc --version | head -n 1)"
+    printf 'arm-none-eabi-ld: %s\n' "$(arm-none-eabi-ld --version | head -n 1)"
+    printf 'python3: %s\n' "$("$PYTHON" --version 2>&1)"
+    printf 'cryptography: %s\n' "$("$PYTHON" -c 'import cryptography; print(cryptography.__version__)')"
+    if command -v minisign >/dev/null 2>&1; then
+        printf 'minisign: %s\n' "$(minisign -v 2>&1 | head -n 1)"
+    fi
+    # shellcheck disable=SC1091
+    printf 'os: %s\n' "$(. /etc/os-release && printf '%s' "$PRETTY_NAME")"
+} > "$OUT/$PREFIX-buildinfo.txt"
+SOURCE_DATE_EPOCH="$TIMESTAMP" "$PYTHON" scripts/make-sbom.py "$TAG" \
+    "$OUT/$PREFIX-sbom.spdx.json" --buildinfo "$OUT/$PREFIX-buildinfo.txt"
+
+# 6. Checksums and minisign signatures --------------------------------------
 (cd "$OUT" && sha256sum -- "$PREFIX"-* > SHA256SUMS)
 FILES=("$OUT/$PREFIX"-* "$OUT/SHA256SUMS")
 "${SIGNER[@]}" release sign "${FILES[@]}" --key "$KEY_FILE" \
     --release "$TAG" --timestamp "$TIMESTAMP"
 
-# 6. Verify everything with public data only --------------------------------
+# 7. Verify everything with public data only --------------------------------
 (cd "$OUT" && sha256sum --check --strict SHA256SUMS)
 "${SIGNER[@]}" release verify "${FILES[@]}" \
     --minisign-key "$KEYS/release.minisign.pub" --release "$TAG"

@@ -111,6 +111,14 @@ def build_image(application, version, private_key, slot_size=SLOT_SIZE):
     return header + b"\xff" * (HEADER_SIZE - len(header)) + application
 
 
+def application_of(image, public_key, slot_address=SLOT_A_ADDRESS):
+    """The application inside a valid slot image (padded to 4 bytes, as
+    it was signed), and its ImageInfo. Raises ValueError like
+    verify_image."""
+    info = verify_image(image, public_key, slot_address=slot_address)
+    return bytes(image[HEADER_SIZE:HEADER_SIZE + info.size]), info
+
+
 def verify_image(image, public_key, slot_address=SLOT_A_ADDRESS, slot_size=SLOT_SIZE):
     """Same checks as the bootloader. Raises ValueError, returns ImageInfo."""
     image = bytes(image)

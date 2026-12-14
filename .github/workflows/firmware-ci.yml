@@ -216,3 +216,12 @@ jobs:
           VERSION="$(PYTHONPATH=host "$SIGNER_HOST_PYTHON" -c 'import signer_lab; print(signer_lab.__version__)')"
           RELEASE_PUBLIC_KEYS="$DRY/keys" FIRMWARE_RELEASE_KEY_FILE="$DRY/release.key" \
             RELEASE_REQUIRE_MINISIGN=1 ./scripts/make-release.sh "v$VERSION" "$DRY/dist"
+
+      - name: Check the build is reproducible (two directories, same bytes)
+        run: ./scripts/check-reproducible.sh
+
+      - name: Rebuild the dry-run release without its key, compare bytes
+        run: |
+          DRY="$RUNNER_TEMP/release-dry-run"
+          VERSION="$(PYTHONPATH=host "$SIGNER_HOST_PYTHON" -c 'import signer_lab; print(signer_lab.__version__)')"
+          RELEASE_PUBLIC_KEYS="$DRY/keys" ./scripts/reproduce-release.sh "v$VERSION" "$DRY/dist"
