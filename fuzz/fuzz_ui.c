@@ -305,7 +305,7 @@ static struct share shown_shares[SHAMIR_MAX_SHARES + 1u];
 static uint32_t shown_mask;
 static uint32_t shown_threshold;
 static uint32_t shown_count;
-static char last_title[DISPLAY_COLUMNS + 1u];
+static uint32_t checked_frames;     /* frames already looked at */
 
 static int hex_value(char c)
 {
@@ -329,15 +329,21 @@ static void check_share_screen(void)
     uint32_t n = 0u;
     struct share share;
 
+    if (fuzz_display_frames == checked_frames) {
+        return;     /* nothing new on the screen */
+    }
+    if (fuzz_display_frames != checked_frames + 1u) {
+        shown_mask = 0u;    /* a frame went by unseen: start over */
+    }
+    checked_frames = fuzz_display_frames;
     if (sscanf(fuzz_display_shown[0], "SHARE %u OF %u, NEED %u%c", &x, &count, &threshold,
                &tail) != 3) {
-        last_title[0] = '\0';
+        /* Any other screen ends the backup: the next one has new random
+         * rows. Shares are compared frame by frame, not by title: a new
+         * backup's share 1 has the same title as the last one's. */
+        shown_mask = 0u;
         return;
     }
-    if (strcmp(last_title, fuzz_display_shown[0]) == 0) {
-        return;     /* already checked */
-    }
-    snprintf(last_title, sizeof(last_title), "%s", fuzz_display_shown[0]);
     for (uint32_t line = 1u; line <= 5u; ++line) {
         for (const char *c = fuzz_display_shown[line]; *c != '\0'; ++c) {
             if (*c == ' ') {
@@ -759,7 +765,7 @@ static void boot(void)
     restart_needed = 0;
     unlocked_before = 0;
     last_activity = now;
-    last_title[0] = '\0';
+    checked_frames = fuzz_display_frames;
     shown_mask = 0u;
     FUZZ_CHECK(!ui_unlocked(), "unlocked at start");
     FUZZ_CHECK(pin_store_is_set() == model_set, "PIN set %d, expected %d",

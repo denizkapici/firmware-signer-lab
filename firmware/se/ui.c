@@ -450,6 +450,18 @@ static void public_key_of(uint8_t public_key[32], const uint8_t seed[SHAMIR_SECR
     wipe(secret, sizeof(secret));
 }
 
+/* A share the display cannot show ends the backup: otherwise presses on
+ * a screen that stopped updating would move on unseen, and the next share
+ * shown could belong to another backup (new random rows). */
+static void show_share(void)
+{
+    if (!show_backup()) {
+        forget();
+        state = UI_UNLOCKED;
+        show_message("BACKUP FAILED", 0);
+    }
+}
+
 static void start_backup(uint32_t threshold, uint32_t count)
 {
     uint8_t public_key[32];
@@ -472,14 +484,14 @@ static void start_backup(uint32_t threshold, uint32_t count)
     backup_count = count;
     backup_x = 1u;
     state = UI_BACKUP;
-    show();
+    show_share();
 }
 
 static void next_share(void)
 {
     if (backup_x < backup_count) {
         ++backup_x;
-        show();
+        show_share();
         return;
     }
     forget();
