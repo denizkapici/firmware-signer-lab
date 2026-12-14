@@ -465,7 +465,12 @@ def command_firmware_keygen(args):
 
 
 def command_firmware_public_key(args):
-    public_key = firmware_image.public_key_bytes(firmware_image.load_private_key(args.key))
+    if args.key is not None:
+        public_key = firmware_image.public_key_bytes(firmware_image.load_private_key(args.key))
+    else:
+        # Only the public key: enough for the bootloader (reproducing a
+        # release without its private key, v0.18).
+        public_key = load_trusted_key(args.public_key_file)
     if args.c_header is not None:
         args.c_header.write_text(firmware_image.public_key_c_header(public_key), "ascii")
     if args.out is not None:
@@ -500,6 +505,24 @@ def command_firmware_verify(args):
         f"VALID firmware slot={args.slot.upper()} version={info.version} "
         f"size={info.size} entry=0x{info.entry:08x}"
     )
+    return EXIT_OK
+
+
+def command_firmware_compare(args):
+    """A released slot image against an application built from source: the
+    image must be valid (signature, vectors) and hold exactly that build."""
+    public_key = load_trusted_key(args.public_key_file)
+    application, info = firmware_image.application_of(
+        args.image.read_bytes(), public_key,
+        slot_address=firmware_image.SLOT_ADDRESSES[args.slot],
+    )
+    built = args.application.read_bytes()
+    built += b"\xff" * (-len(built) % 4)
+    if application != built:
+        print(f"DIFFERENT {args.image}: the signed application is not this build "
+              f"({len(application)} bytes signed, {len(built)} built)")
+        return EXIT_NOT_APPROVED
+    print(f"REPRODUCED slot={args.slot.upper()} version={info.version} size={info.size}")
     return EXIT_OK
 
 
@@ -754,7 +777,10 @@ def build_parser():
     keygen.set_defaults(handler=command_firmware_keygen)
 
     public = firmware_commands.add_parser("public-key", help="print or export the public key")
-    public.add_argument("--key", type=Path, required=True)
+    public_source = public.add_mutually_exclusive_group(required=True)
+    public_source.add_argument("--key", type=Path, help="the signing key (private)")
+    public_source.add_argument("--public-key-file", type=Path,
+                               help="only the public key (to rebuild a release)")
     public.add_argument("--out", type=Path, help="write the public key as hex")
     public.add_argument("--c-header", type=Path, help="write a C header for the bootloader")
     public.set_defaults(handler=command_firmware_public_key)
@@ -773,6 +799,15 @@ def build_parser():
     check.add_argument("--public-key-file", type=Path, required=True)
     check.add_argument("--slot", choices=("a", "b"), default="a")
     check.set_defaults(handler=command_firmware_verify)
+
+    compare = firmware_commands.add_parser(
+        "compare", help="check that a signed slot image holds exactly a build"
+    )
+    compare.add_argument("image", type=Path, help="released slot image")
+    compare.add_argument("application", type=Path, help="application built from source (.bin)")
+    compare.add_argument("--public-key-file", type=Path, required=True)
+    compare.add_argument("--slot", choices=("a", "b"), default="a")
+    compare.set_defaults(handler=command_firmware_compare)
 
     info = firmware_commands.add_parser("info", help="show running slot and version")
     info.add_argument("--port", required=True)

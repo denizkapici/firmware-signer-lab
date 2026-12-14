@@ -7,8 +7,16 @@
 #                         development key in firmware/build, created on
 #                         first use. Never use the development key for a
 #                         real device.
+#   FIRMWARE_PUBLIC_KEY_FILE
+#                         instead of a signing key: only its public key
+#                         (hex). The bootloader and the applications are
+#                         built, nothing is signed. For rebuilding a
+#                         release without its key (scripts/reproduce-release.sh).
 #   FIRMWARE_VERSION      image version number (default 1).
 #   SIGNER_HOST_PYTHON    Python with the 'cryptography' package.
+#
+# The output depends only on the sources, the key and the tool versions,
+# not on the directory or the time (v0.18, scripts/check-reproducible.sh).
 set -euo pipefail
 
 PROJECT_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -26,19 +34,35 @@ GENERATED="$BUILD/generated"
 mkdir -p "$BUILD/app" "$BUILD/boot" "$GENERATED"
 
 SIGNING_KEY="${FIRMWARE_SIGNING_KEY:-$BUILD/dev-firmware-signing.key}"
+PUBLIC_KEY_ONLY="${FIRMWARE_PUBLIC_KEY_FILE:-}"
 VERSION="${FIRMWARE_VERSION:-1}"
 
-if [ -z "${FIRMWARE_SIGNING_KEY:-}" ] && [ ! -f "$SIGNING_KEY" ]; then
-    ./scripts/signer-lab firmware keygen --out "$SIGNING_KEY" >/dev/null
-    printf 'Created development firmware signing key: %s\n' "$SIGNING_KEY"
+if [ -n "$PUBLIC_KEY_ONLY" ]; then
+    if [ -n "${FIRMWARE_SIGNING_KEY:-}" ]; then
+        printf 'Set FIRMWARE_SIGNING_KEY or FIRMWARE_PUBLIC_KEY_FILE, not both.\n' >&2
+        exit 1
+    fi
+    ./scripts/signer-lab firmware public-key --public-key-file "$PUBLIC_KEY_ONLY" \
+        --out "$BUILD/firmware-public-key.hex" \
+        --c-header "$GENERATED/firmware_public_key.h" >/dev/null
+else
+    if [ -z "${FIRMWARE_SIGNING_KEY:-}" ] && [ ! -f "$SIGNING_KEY" ]; then
+        ./scripts/signer-lab firmware keygen --out "$SIGNING_KEY" >/dev/null
+        printf 'Created development firmware signing key: %s\n' "$SIGNING_KEY"
+    fi
+    ./scripts/signer-lab firmware public-key --key "$SIGNING_KEY" \
+        --out "$BUILD/firmware-public-key.hex" \
+        --c-header "$GENERATED/firmware_public_key.h" >/dev/null
 fi
-./scripts/signer-lab firmware public-key --key "$SIGNING_KEY" \
-    --out "$BUILD/firmware-public-key.hex" \
-    --c-header "$GENERATED/firmware_public_key.h" >/dev/null
 
 COMMON_FLAGS=(
     -mcpu=cortex-m4 -mthumb
     -std=c11 -O2 -g3
+    # Reproducible: the debug information names paths relative to the
+    # repository, not the directory it was built in (v0.18). GCC 10 does
+    # not pass the map on to the assembler (startup.s): -Wa does.
+    "-ffile-prefix-map=$PROJECT_ROOT=."
+    "-Wa,--debug-prefix-map=$PROJECT_ROOT=."
     -ffreestanding -fno-builtin
     -ffunction-sections -fdata-sections
     -fno-unwind-tables -fno-asynchronous-unwind-tables
@@ -173,12 +197,16 @@ compile "$BUILD/boot" \
     firmware/runtime.c
 link firmware/boot/boot.ld bootloader
 
-for slot in a b; do
-    binary="$BUILD/signer.bin"
-    [ "$slot" = b ] && binary="$BUILD/signer-b.bin"
-    ./scripts/signer-lab firmware sign "$binary" --slot "$slot" \
-        --key "$SIGNING_KEY" --version "$VERSION" --out "$BUILD/signer-slot-$slot.bin"
-done
+if [ -z "$PUBLIC_KEY_ONLY" ]; then
+    for slot in a b; do
+        binary="$BUILD/signer.bin"
+        [ "$slot" = b ] && binary="$BUILD/signer-b.bin"
+        ./scripts/signer-lab firmware sign "$binary" --slot "$slot" \
+            --key "$SIGNING_KEY" --version "$VERSION" --out "$BUILD/signer-slot-$slot.bin"
+    done
+else
+    rm -f "$BUILD/signer-slot-a.bin" "$BUILD/signer-slot-b.bin"
+fi
 
 arm-none-eabi-size "$BUILD/bootloader.elf" "$BUILD/signer.elf" "$BUILD/signer-b.elf" \
     "$BUILD/secure-element.elf"
@@ -192,6 +220,11 @@ head -c 131072 /dev/zero | tr '\0' '\377' > "$BUILD/blank-128k.bin"
 
 printf '\nBuild finished (device-generated key, secure boot, A/B slots)\n'
 printf 'Bootloader:  %s\n' "$BUILD/bootloader.elf"
-printf 'Application: %s, %s (signed: %s, %s)\n' "$BUILD/signer.elf" "$BUILD/signer-b.elf" \
-    "$BUILD/signer-slot-a.bin" "$BUILD/signer-slot-b.bin"
+if [ -z "$PUBLIC_KEY_ONLY" ]; then
+    printf 'Application: %s, %s (signed: %s, %s)\n' "$BUILD/signer.elf" "$BUILD/signer-b.elf" \
+        "$BUILD/signer-slot-a.bin" "$BUILD/signer-slot-b.bin"
+else
+    printf 'Application: %s, %s (not signed: public key only)\n' "$BUILD/signer.elf" \
+        "$BUILD/signer-b.elf"
+fi
 printf 'Firmware public key: %s\n' "$(cat "$BUILD/firmware-public-key.hex")"
