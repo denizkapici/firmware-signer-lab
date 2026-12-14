@@ -156,6 +156,7 @@ does not match the tag.
 - Only the device key. The release key and the log key are files, kept
   and backed up as files (for the release key see
   [release.md](release.md)); splitting them into shares is not built.
-- The secure element's code has about 700 bytes of its 32 KB left (a
-  smaller 64-bit division than libgcc's freed some room; see
-  `firmware/runtime.c`). Revision B needs a bigger code area.
+- The secure element's code has about 500 bytes of its 32 KB left with
+  the compiler CI uses (GCC 10.3; about 700 with GCC 13). A smaller 64-bit
+  division than libgcc's freed some room (`firmware/runtime.c`).
+  Revision B needs a bigger code area.
