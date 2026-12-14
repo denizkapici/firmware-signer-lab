@@ -331,7 +331,12 @@ static void check_share_screen(void)
 
     if (sscanf(fuzz_display_shown[0], "SHARE %u OF %u, NEED %u%c", &x, &count, &threshold,
                &tail) != 3) {
+        /* Any other screen ends the backup: the shares of the next one
+         * come from new random rows. (While the display fails, a new
+         * backup can start and advance unseen, so its first share seen
+         * is not always share 1.) */
         last_title[0] = '\0';
+        shown_mask = 0u;
         return;
     }
     if (strcmp(last_title, fuzz_display_shown[0]) == 0) {

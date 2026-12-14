@@ -102,6 +102,13 @@ replayed on every run, so the bug cannot come back unnoticed.
   approval as rejected. Regression input:
   `fuzz/corpus/fuzz_ui/display-fails-while-choosing`; Renode test
   *Display Failure During An Approval Should Reject The Request*.
+- **A check that mixed two backups** (`fuzz_ui`, in the fuzzer's own
+  check, found by the v0.18.0 release run; the firmware was right). The
+  check combined the last shares it had seen of a backup. With the display
+  failing, a second backup was started and advanced unseen; its share 3
+  was then combined with share 2 of the first backup, whose random rows
+  were different. Any other screen now ends a backup for the check.
+  Regression input: `fuzz/corpus/fuzz_ui/backup-display-fails-between-backups`.
 - **Idle time counted from the wrong moment** (`fuzz_ui`, while developing
   the idle lock of v0.12, before it was released). The first version
   noted activity at the next `ui_poll()` call rather than when it
