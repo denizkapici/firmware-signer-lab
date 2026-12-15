@@ -270,6 +270,25 @@ Deployment Should Need Both Devices And Happen Once
     Should Contain    ${first.stdout}    DEPLOYED ${PTY_DIR}/deployed/signer.bin
     File Should Exist    ${PTY_DIR}/deployed/signer.bin
 
+    # The dashboard (v0.19) sees the same: nothing pending, one operation
+    # consumed by both devices, the log verified without gaps, the gate
+    # has deployed it once.
+    ${board}=    Run Process    bash    ${CURDIR}/../scripts/signer-lab    dashboard
+    ...    --database    ${PTY_DIR}/approvals.sqlite3    --policy    ${PTY_DIR}/policy.json
+    ...    --log    ${PTY_DIR}/log    --log-key    ${PTY_DIR}/target-log.pub
+    ...    --gate-state    ${PTY_DIR}/gate-production.json    --once    ${PTY_DIR}/status.json
+    ...    env:SIGNER_HOST_PYTHON=%{SIGNER_HOST_PYTHON=python3}
+    Should Be Equal As Integers    ${board.rc}    0    ${board.stderr}
+    ${status}=    Evaluate    json.loads(pathlib.Path($PTY_DIR, "status.json").read_text())
+    ...    modules=json,pathlib
+    Should Be Empty    ${status}[errors]
+    Should Be Empty    ${status}[pending]
+    ${approvers}=    Evaluate    [a["device"] for a in $status["consumed"][0]["approvals"]]
+    Should Be Equal    ${approvers}    ${{["a", "b"]}}
+    Should Be True    $status["log"]["verified"] and $status["log"]["size"] == 1
+    Should Be Empty    ${status}[log][gaps]
+    Should Be Equal As Integers    ${status}[gates][0][deployed]    1
+
     # The same receipt cannot deploy again, whatever the host's database says.
     Remove File    ${PTY_DIR}/deployed/signer.bin
     Remove File    ${PTY_DIR}/approvals.sqlite3

@@ -268,9 +268,25 @@ Renode and CI. Threat numbers refer to [threat-model.md](threat-model.md).
 - Not yet: a rebuild on other infrastructure, hash-pinned Python
   dependencies.
 
+## 4l. Web dashboard — done (v0.19) (T7b)
+
+- `signer-lab dashboard`: a read-only page with the pending operations and
+  their codes, consumed operations and their approvers, device counters,
+  the transparency log (verified, with counter gaps) and what each
+  deployment gate deployed; `/api/status` as JSON; `--once` writes it to a
+  file ([dashboard.md](dashboard.md)).
+- Read-only by construction (SQLite `mode=ro`, no forms, 405 for writes),
+  every value escaped, a Content Security Policy without scripts,
+  loopback only by default, and a Host check against DNS rebinding.
+- The M-of-N Renode test checks what the dashboard reports after a real
+  deployment.
+- Not yet: a login, which `--allow-remote` would need; live state from
+  the devices.
+
+This completes the software roadmap (v0.1-v0.19).
+
 ## Plan (one version per step)
 
-- **v0.19 Web dashboard:** pending requests, codes and the audit log.
 - **Board revision B:** OLED header, secure element MCU and its link,
   encoder, USB device, reverse-polarity and ESD protection, mounting
   holes, test points.

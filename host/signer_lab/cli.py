@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import firmware_image, firmware_update, gate, minisign, shamir, tlog
+from . import dashboard, firmware_image, firmware_update, gate, minisign, shamir, tlog
 from .keys import key_id, load_trusted_key, parse_public_key, save_public_key
 from .policy import load_policy
 from .protocol import (
@@ -426,24 +426,40 @@ def command_log_audit(args):
         missing = sorted(set(range(1, values[-1] + 1)) - set(values))
         if missing:
             gaps += 1
-            print(f"GAP {names.get(device, device)}: counters {_ranges(missing)} "
+            print(f"GAP {names.get(device, device)}: counters {dashboard.ranges(missing)} "
                   "were signed but are not in the log")
     print(f"LOG size {size} root {root.hex()}: {len(entries)} entries, "
           f"{gaps} devices with gaps")
     return EXIT_OK
 
 
-def _ranges(values):
-    """[2, 3, 4, 7] -> "2-4,7" (values sorted)."""
-    parts = []
-    start = previous = values[0]
-    for value in values[1:] + [None]:
-        if value is not None and value == previous + 1:
-            previous = value
-            continue
-        parts.append(str(start) if start == previous else f"{start}-{previous}")
-        start = previous = value
-    return ",".join(parts)
+def command_dashboard(args):
+    """Serve the read-only status page, or write it once (--once)."""
+    sources = dashboard.Sources(args.database, policy=args.policy, log=args.log,
+                                log_key=args.log_key, gate_states=args.gate_state)
+    if args.once is not None:
+        state = dashboard.snapshot(sources)
+        if args.once.suffix == ".json":
+            args.once.write_text(json.dumps(state, indent=2) + "\n", "utf-8")
+        else:
+            args.once.write_text(dashboard.render(state, refresh=0), "utf-8")
+        print(f"Dashboard written: {args.once} ({len(state['pending'])} pending, "
+              f"{len(state['consumed'])} consumed, {len(state['errors'])} errors)")
+        return EXIT_OK
+    server = dashboard.make_server(sources, bind=args.bind, port=args.port,
+                                   allow_remote=args.allow_remote, refresh=args.refresh)
+    host, port = server.server_address[:2]
+    print(f"Dashboard on http://{'localhost' if args.bind == '127.0.0.1' else host}:{port}/ "
+          "(read-only; Ctrl-C to stop)")
+    if args.allow_remote:
+        print("Warning: --allow-remote: anyone who can connect sees the page (no login).")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return EXIT_OK
 
 
 def command_policy_check(args):
@@ -750,6 +766,22 @@ def build_parser():
     log_audit.add_argument("--log-key", type=Path, required=True)
     log_audit.add_argument("--policy", type=Path, required=True)
     log_audit.set_defaults(handler=command_log_audit)
+
+    board = commands.add_parser("dashboard", help="read-only status page (v0.19)")
+    board.add_argument("--database", type=Path, required=True)
+    board.add_argument("--policy", type=Path, help="names the devices, shows what targets need")
+    board.add_argument("--log", type=Path, help="transparency log directory")
+    board.add_argument("--log-key", type=Path, help="the log's public key")
+    board.add_argument("--gate-state", type=Path, action="append", default=[],
+                       help="a deployment target's gate state file (repeatable)")
+    board.add_argument("--bind", default="127.0.0.1")
+    board.add_argument("--port", type=int, default=8765)
+    board.add_argument("--allow-remote", action="store_true",
+                       help="allow a non-loopback --bind (the page has no login)")
+    board.add_argument("--refresh", type=int, default=10, help="seconds between reloads")
+    board.add_argument("--once", type=Path,
+                       help="write the page (.html) or the data (.json) once and exit")
+    board.set_defaults(handler=command_dashboard)
 
     backup = commands.add_parser("backup", help="key backup shares (Shamir, v0.16)")
     backup_commands = backup.add_subparsers(dest="backup_command", required=True)
